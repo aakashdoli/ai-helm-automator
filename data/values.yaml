@@ -1,0 +1,11 @@
+database:
+  name: users_db
+  password: changeMe123
+  user: admin
+highAvailability:
+  enabled: true
+  replicaCount: 3
+persistence:
+  enabled: false
+  size: 10Gi
+  storageClass: standard
