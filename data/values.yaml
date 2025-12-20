@@ -9,3 +9,8 @@ persistence:
   enabled: false
   size: 10Gi
   storageClass: standard
+replicaCount: 3
+resources:
+  limits:
+    cpu: 250m
+    memory: 256Mi
