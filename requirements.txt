@@ -1,3 +1,9 @@
-google-generativeai
+google-genai
 pyyaml
 python-dotenv
+streamlit
+PyGithub
+pydantic
+fastapi
+uvicorn
+requests

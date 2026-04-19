@@ -1,1 +1,6 @@
-.env.DS_Store
+.env
+.DS_Store
+scratch.py
+venv/
+__pycache__/
+*.pyc

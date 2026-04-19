@@ -2,13 +2,15 @@ import streamlit as st
 import os
 import yaml
 import json
-import google.generativeai as genai
 from github import Github
 from dotenv import load_dotenv
+import streamlit.components.v1 as components
+from utils import generate_html_diff, send_webhook_notification
+from pydantic import BaseModel, Field
+import requests
 
 # Load Config
 load_dotenv()
-api_key = os.getenv("GEMINI_API_KEY")
 github_token = os.getenv("GITHUB_TOKEN")
 repo_name = os.getenv("GITHUB_REPO")
 
@@ -85,48 +87,23 @@ def create_github_pr(service_name, file_path, yaml_content, reasoning):
     except Exception as e:
         return f"Critical GitHub Error: {e}"
 
-# --- AI Logic (Strict & Robust) ---
 def get_ai_fix(yaml_content, schema_content, model_name):
-    if not api_key:
-        st.error("❌ Missing GEMINI_API_KEY in .env file")
-        return None
-
-    genai.configure(api_key=api_key)
-    # Fallback if user types a fake model name
+    """Calls the local FastAPI backend to get the AI analysis."""
     try:
-        model = genai.GenerativeModel(model_name)
-    except:
-        st.warning(f"Model '{model_name}' not found. Falling back to 'gemini-1.5-flash'.")
-        model = genai.GenerativeModel("gemini-1.5-flash")
-    
-    prompt = f"""
-    You are a Senior DevOps Engineer. 
-    1. Compare the YAML to the Schema.
-    2. Identify missing fields.
-    3. Generate a CLEAN dictionary with SPECIFIC values (e.g., cpu: "200m", memory: "256Mi").
-    
-    CRITICAL RULES:
-    - Do NOT use "TODO", "placeholder", or instructions like "Add value here".
-    - You MUST invent sensible default values if they are missing (e.g., replicas: 1).
-    - Return only the DATA structure.
-    - Do NOT use JSON Patch format.
-    
-    YAML: {yaml_content}
-    Schema: {schema_content}
-    
-    Return a raw JSON Object:
-    {{
-        "patch": {{ ...your clean dictionary... }},
-        "reasoning": "I added resources with 200m cpu..."
-    }}
-    """
-    try:
-        with st.spinner(f"🧠 {model_name} is fixing..."):
-            response = model.generate_content(prompt)
-            clean = response.text.replace("```json", "").replace("```", "").strip()
-            return json.loads(clean)
+        with st.spinner(f"🧠 Asking the API Engine ({model_name})..."):
+            api_base_url = os.getenv("API_URL", "http://localhost:8000")
+            response = requests.post(
+                f"{api_base_url}/api/analyze",
+                json={
+                    "yaml_content": yaml_content,
+                    "schema_content": schema_content,
+                    "model_name": model_name
+                }
+            )
+            response.raise_for_status() # Check for errors
+            return response.json()
     except Exception as e:
-        st.error(f"❌ AI Error: {str(e)}")
+        st.error(f"❌ API Connection Error: Is the FastAPI server running? Details: {str(e)}")
         return None
 
 # --- UI Layout ---
@@ -200,7 +177,11 @@ if services and selected_service != "No Services Found":
     # Step 2: PR
     if st.session_state.fixed_yaml and st.session_state.ai_response:
         st.info(f"🤖 **Reasoning:** {st.session_state.ai_response.get('reasoning')}")
-        st.code(st.session_state.fixed_yaml, language='yaml')
+        
+        st.subheader("🔍 AI Changes (Diff)")
+        # Show the beautiful Git-style diff!
+        diff_html = generate_html_diff(y_in, st.session_state.fixed_yaml)
+        components.html(diff_html, height=300, scrolling=True)
         
         if st.button(f"🚀 Open PR for {selected_service}"):
             with st.spinner("Pushing to GitHub..."):
@@ -214,5 +195,6 @@ if services and selected_service != "No Services Found":
                 if url and "http" in str(url):
                     st.success("PR Created!")
                     st.link_button("View PR", url)
+                    send_webhook_notification(selected_service, url, st.session_state.ai_response.get('reasoning'))
                 else:
                     st.error(f"Failed: {url}")

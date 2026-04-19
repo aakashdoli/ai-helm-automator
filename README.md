@@ -1,5 +1,7 @@
 # 🧠 AI Helm Automator
 
+![AI Helm Automator Demo](docs/demo.gif)
+
 ### AI-Driven Kubernetes Configuration Compliance — Built at Ericsson
 
 ![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white)
@@ -212,11 +214,11 @@ This project was developed as part of an AI-driven DevOps automation initiative 
 ## Roadmap
 
 - [ ] Multi-schema support (per environment: dev/staging/prod)
-- [ ] Slack/Teams notification when PR is created
+- [x] Slack/Discord notification when PR is created (ChatOps)
 - [ ] Batch processing — fix all services in one run
 - [ ] AWS Bedrock support (Claude/GPT models)
 - [ ] Web hook integration with CI/CD pipelines
-- [ ] Diff viewer showing exactly what changed
+- [x] Diff viewer showing exactly what changed (Git-style)
 
 ---
 
