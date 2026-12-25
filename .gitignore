@@ -4,3 +4,8 @@ scratch.py
 venv/
 __pycache__/
 *.pyc
+state/
+*.db
+*.db-wal
+*.db-shm
+.pytest_cache/

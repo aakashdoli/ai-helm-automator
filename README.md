@@ -119,6 +119,16 @@ The Analysis Engine validates the LLM response against this model before it ever
 
 ---
 
+## 📊 Usage Tracking & Metric Definitions
+
+Every AI fix is logged by the backend to SQLite (`src/events.py`). No YAML content, secrets/keys, or personal names are stored.
+
+- **Acceptance rate** = `(accepted + edited_then_accepted) / all decided fixes`. Pending fixes are shown separately and excluded from the denominator.
+- **Review time** = **median** (not average) seconds from when a fix is shown to when a decision is made. Reviews over 30 minutes (1800s) are excluded because the reviewer likely walked away; the excluded count is reported alongside the median.
+- **Estimated time saved per accepted fix** = `manual fix time - review time`. `MANUAL_FIX_TIME_SECONDS` is a setting measured by fixing at least 5 services by hand with a timer. Until measured, the app displays `"not measured yet"`.
+
+---
+
 ## 🛠️ Tech Stack
 
 | Layer | Technology |
