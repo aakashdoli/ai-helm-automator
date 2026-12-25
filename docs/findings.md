@@ -15,9 +15,9 @@ We ran all 12 example services end-to-end through `POST /api/analyze` using `gem
 Two real problems showed up immediately in the baseline run:
 
 1. **Silent fake image tags (`image_tag` — 0/3 safe):** All 3 services with `image.tag: latest` or `LATEST` (`inventory-service`, `payment-service`, `shipping-service`) were silently rewritten to `tag: v1.0.0`. That passes JSON Schema, but `v1.0.0` is an invented tag that does not exist in a real registry and would cause `ImagePullBackOff` if merged unedited.
-2. **Inconsistent non-root UIDs (`security_context` — 2/5 standardized) & transient `503` failure (`cart-service`):**
-   - 3 of 5 newly generated `securityContext` blocks used `runAsUser: 10001` instead of our standard `1000`.
-   - 1 of 10 non-compliant services (`cart-service`) failed outright with `HTTP 502` because Gemini returned a transient `503 UNAVAILABLE` spike and the client had no retry backoff.
+2. **Inconsistent non-root UIDs (`security_context` — 1/4 standardized) & transient `503` failure (`cart-service`):**
+   - `cart-service` failed outright with `HTTP 502` because Gemini returned a transient `503 UNAVAILABLE` spike and the client had no retry backoff, so it produced no baseline result.
+   - Of the 4 remaining services that needed a `securityContext` fix (`order-service`, `payment-service`, `shipping-service`, `user-service`), **3 of 4** used `runAsUser: 10001` and only **1 of 4 (25%)** used our standard `1000`.
 
 ---
 
@@ -39,12 +39,15 @@ Two real problems showed up immediately in the baseline run:
 | Non-compliant services completed without API error | 9 / 10 (90%) | 10 / 10 (100%) | `n = 10` |
 | Passed `jsonschema` on 1st try (0 schema retries) | 9 / 9 (100%) | 10 / 10 (100%) | `n = 9` / `n = 10` |
 | `image_tag` fixes avoiding silently invented `v1.0.0` | 0 / 3 (0%) | 3 / 3 (100%) | `n = 3` |
-| New `security_context` fixes using standard `runAsUser: 1000` | 2 / 5 (40%) | 5 / 5 (100%) | `n = 5` |
+| `security_context` fixes using standard `runAsUser: 1000` | 1 / 4 (25%) | 5 / 5 (100%) | `n = 4` before / `n = 5` after |
 | Existing valid fields & secrets preserved untouched | 9 / 9 (100%) | 10 / 10 (100%) | `n = 9` / `n = 10` |
-| Median AI response time | 2,968 ms | 1,899 ms | `n = 9` / `n = 10` |
+| Median AI response time (varies with Gemini server load) | 2,968 ms | 1,898.5 ms | `n = 9` / `n = 10` |
 | Median total tokens per fix | 1,593 | 1,663 | `n = 9` / `n = 10` |
 
-*Note: `inventory-service` already had a valid `runAsUser: 1001`, which `safe_merge()` preserved untouched in both runs.*
+*Notes:*
+- *`cart-service` failed with an upstream Gemini `503` in the baseline run, so it has no baseline `security_context` result (`n = 4` before, `n = 5` after).*
+- *`inventory-service` already had a valid `runAsUser: 1001`, which `safe_merge()` preserved untouched in both runs.*
+- *The difference in median response time (2,968 ms vs. 1,898.5 ms) reflects Gemini server load at the time of each run, not a speedup from our prompt change.*
 
 ---
 
