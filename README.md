@@ -164,7 +164,7 @@ Every metric uses the same definitions across `src/events.py`, `/api/metrics`, t
 
 ## Real Test Results
 
-- **Automated test suite:** `60 passed` in pytest (no Gemini key required), `ruff check` clean, `helm lint` + `helm template` clean, and chart `values.yaml` passes `data/schema.json`.
+- **Automated test suite:** `62 passed` in pytest (no Gemini key required), `ruff check` clean, `helm lint` + `helm template` clean, and chart `values.yaml` passes `data/schema.json`.
 - **Live `kind` persistence check:** Verified `POST /api/analyze` saved an event to `/app/state/events.db`, deleted the backend pod, waited for `Recreate` rollout, and confirmed `GET /api/events` still returned the saved event.
 - **Live Gemini evaluation (`n = 12` example services, `gemini-3.5-flash-lite`, 25 Dec 2026):** See [docs/findings.md](docs/findings.md) and the archived raw logs in `docs/evaluation/` for the full before/after report:
   - Compliant services skipped AI: **2 / 2** (`n = 2`)
