@@ -1,18 +1,20 @@
-"""FastAPI backend for Helm values schema compliance and AI patching."""
+"""FastAPI backend for Helm values schema compliance, AI patching, and usage tracking."""
 
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from src.ai_client import (
     AIClient,
     AIConfigurationError,
     AIFixResponse,
+    AIGenerationResult,
     AIResponseError,
     GeminiAIClient,
     get_default_model,
@@ -26,13 +28,21 @@ from src.compliance import (
     safe_merge,
     validate_values,
 )
+from src.events import (
+    EventStore,
+    compute_metrics,
+    get_manual_fix_time_seconds,
+)
 from src.secrets import mask_secrets, unmask_secrets
 
 load_dotenv()
 
 app = FastAPI(
     title="AI Helm Automator Engine",
-    description="API for validating Helm values against JSON Schema and generating safe AI patches.",
+    description=(
+        "API for validating Helm values against JSON Schema, generating safe AI patches, "
+        "and tracking AI usage metrics."
+    ),
 )
 
 
@@ -41,13 +51,22 @@ def get_ai_client() -> AIClient:
     return GeminiAIClient()
 
 
+def get_event_store() -> EventStore:
+    """Dependency provider for SQLite event storage (overridable in tests)."""
+    return EventStore()
+
+
 class AnalyzeRequest(BaseModel):
     yaml_content: str
     schema_content: str
     model_name: str | None = Field(default=None)
+    service_name: str = Field(default="unknown")
+    team_name: str = Field(default="platform")
+    source: str = Field(default="real")
 
 
 class AnalyzeResponse(BaseModel):
+    fix_id: str | None = None
     status: str
     compliant: bool
     ai_called: bool
@@ -59,6 +78,21 @@ class AnalyzeResponse(BaseModel):
     errors_before: list[dict[str, Any]]
     errors_after: list[dict[str, Any]]
     secrets_masked: int = 0
+    response_time_ms: int | None = None
+    token_count: int | None = None
+
+
+class DecisionRequest(BaseModel):
+    decision: str
+    review_time_seconds: float | None = Field(default=None)
+    reject_reason: str | None = Field(default=None)
+    pr_url: str | None = Field(default=None)
+    pr_status: str | None = Field(default=None)
+
+
+class PRStatusUpdateRequest(BaseModel):
+    pr_status: str
+    pr_url: str | None = Field(default=None)
 
 
 def _build_prompt(
@@ -110,12 +144,17 @@ def healthz() -> dict[str, str]:
 
 
 @app.get("/readyz")
-def readyz(ai_client: AIClient = Depends(get_ai_client)) -> dict[str, Any]:
-    """Readiness check: confirms the API is ready and reports configuration status."""
+def readyz(
+    ai_client: AIClient = Depends(get_ai_client),
+    event_store: EventStore = Depends(get_event_store),
+) -> dict[str, Any]:
+    """Readiness check: confirms the API and SQLite store are ready."""
+    event_store.init_db()
     return {
         "status": "ready",
         "ai_configured": ai_client.is_configured(),
         "default_model": get_default_model(),
+        "db_ready": True,
     }
 
 
@@ -123,6 +162,7 @@ def readyz(ai_client: AIClient = Depends(get_ai_client)) -> dict[str, Any]:
 def analyze_helm(
     request: AnalyzeRequest,
     ai_client: AIClient = Depends(get_ai_client),
+    event_store: EventStore = Depends(get_event_store),
 ) -> AnalyzeResponse:
     """Validate Helm values against JSON Schema and, if non-compliant, generate a validated AI patch."""
     try:
@@ -136,6 +176,7 @@ def analyze_helm(
     # Already compliant: skip calling the AI completely.
     if not errors_before:
         return AnalyzeResponse(
+            fix_id=None,
             status="already_compliant",
             compliant=True,
             ai_called=False,
@@ -147,17 +188,23 @@ def analyze_helm(
             errors_before=[],
             errors_after=[],
             secrets_masked=0,
+            response_time_ms=0,
+            token_count=None,
         )
 
     model_name = (request.model_name or "").strip() or get_default_model()
     masked_values, secret_map = mask_secrets(current_values)
     masked_yaml = dump_yaml(masked_values)
     failed_paths = get_failed_paths(errors_before)
+    error_types = sorted({issue.error_type for issue in errors_before})
 
-    ai_response: AIFixResponse | None = None
+    ai_result: AIGenerationResult | None = None
     merged_masked: dict[str, Any] = masked_values
     errors_after: list[ValidationIssue] = errors_before
     retries = 0
+    total_tokens = 0
+    saw_token_count = False
+    started_at = time.perf_counter()
 
     for attempt in range(2):
         retry_errors = errors_after if attempt > 0 else None
@@ -169,13 +216,17 @@ def analyze_helm(
         )
 
         try:
-            ai_response = ai_client.generate_fix(prompt=prompt, model_name=model_name)
+            ai_result = ai_client.generate_fix(prompt=prompt, model_name=model_name)
         except AIConfigurationError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except AIResponseError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-        merged_masked = safe_merge(masked_values, ai_response.patch, failed_paths=failed_paths)
+        if ai_result.token_count is not None:
+            total_tokens += ai_result.token_count
+            saw_token_count = True
+
+        merged_masked = safe_merge(masked_values, ai_result.fix.patch, failed_paths=failed_paths)
         errors_after = validate_values(merged_masked, schema)
 
         if not errors_after:
@@ -183,10 +234,30 @@ def analyze_helm(
         if attempt == 0:
             retries = 1
 
-    if errors_after or ai_response is None:
+    response_time_ms = int(round((time.perf_counter() - started_at) * 1000))
+    token_count = total_tokens if saw_token_count else None
+    passed_schema = len(errors_after) == 0 and ai_result is not None
+
+    try:
+        saved_event = event_store.record_fix(
+            service_name=request.service_name,
+            team_name=request.team_name,
+            model_name=model_name,
+            error_types=error_types,
+            response_time_ms=response_time_ms,
+            token_count=token_count,
+            passed_schema=passed_schema,
+            decision="pending",
+            source=request.source,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not passed_schema or ai_result is None:
         raise HTTPException(
             status_code=422,
             detail={
+                "fix_id": saved_event["fix_id"],
                 "message": "AI patch failed schema validation after retry.",
                 "errors_after": [issue.to_dict() for issue in errors_after],
             },
@@ -195,15 +266,111 @@ def analyze_helm(
     restored_values = unmask_secrets(merged_masked, secret_map)
 
     return AnalyzeResponse(
+        fix_id=saved_event["fix_id"],
         status="fixed",
         compliant=True,
         ai_called=True,
         retries=retries,
         model_name=model_name,
-        patch=ai_response.patch,
+        patch=ai_result.fix.patch,
         fixed_yaml=dump_yaml(restored_values),
-        reasoning=ai_response.reasoning,
+        reasoning=ai_result.fix.reasoning,
         errors_before=[issue.to_dict() for issue in errors_before],
         errors_after=[],
         secrets_masked=len(secret_map),
+        response_time_ms=response_time_ms,
+        token_count=token_count,
     )
+
+
+@app.post("/api/events/{fix_id}/decision")
+def record_decision(
+    fix_id: str,
+    request: DecisionRequest,
+    event_store: EventStore = Depends(get_event_store),
+) -> dict[str, Any]:
+    """Record a developer's decision (accepted, edited_then_accepted, or rejected)."""
+    try:
+        updated = event_store.update_decision(
+            fix_id,
+            decision=request.decision,
+            review_time_seconds=request.review_time_seconds,
+            reject_reason=request.reject_reason,
+            pr_url=request.pr_url,
+            pr_status=request.pr_status,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Fix event '{fix_id}' not found.")
+    return updated
+
+
+@app.patch("/api/events/{fix_id}/pr")
+def update_pr_status(
+    fix_id: str,
+    request: PRStatusUpdateRequest,
+    event_store: EventStore = Depends(get_event_store),
+) -> dict[str, Any]:
+    """Update the PR status (open, merged, closed) for a recorded fix."""
+    try:
+        updated = event_store.update_pr_status(
+            fix_id,
+            pr_status=request.pr_status,
+            pr_url=request.pr_url,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Fix event '{fix_id}' not found.")
+    return updated
+
+
+@app.get("/api/events")
+def list_events(
+    source: str = Query(default="real"),
+    team_name: str | None = Query(default=None),
+    model_name: str | None = Query(default=None),
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
+    event_store: EventStore = Depends(get_event_store),
+) -> list[dict[str, Any]]:
+    """List recorded usage events for one source ('real' or 'sample')."""
+    try:
+        return event_store.list_events(
+            source=source,
+            team_name=team_name,
+            model_name=model_name,
+            start_date=start_date,
+            end_date=end_date,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/metrics")
+def get_metrics(
+    source: str = Query(default="real"),
+    team_name: str | None = Query(default=None),
+    model_name: str | None = Query(default=None),
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
+    event_store: EventStore = Depends(get_event_store),
+) -> dict[str, Any]:
+    """Return usage metrics computed from recorded events for one source."""
+    try:
+        events = event_store.list_events(
+            source=source,
+            team_name=team_name,
+            model_name=model_name,
+            start_date=start_date,
+            end_date=end_date,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    metrics = compute_metrics(events, manual_fix_time_seconds=get_manual_fix_time_seconds())
+    metrics["source"] = source
+    return metrics
