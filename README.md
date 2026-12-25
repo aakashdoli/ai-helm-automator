@@ -80,6 +80,20 @@ docker-compose up --build
 - **Dashboard**: [http://localhost:8501](http://localhost:8501)
 - **API Engine**: [http://localhost:8000/docs](http://localhost:8000/docs)
 
+### Kubernetes Quick Start (kind + Helm)
+Create the existing Secret (optional if testing without live Gemini/GitHub keys), then deploy to a local `kind` cluster:
+```bash
+kubectl create namespace ai-helm-automator --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n ai-helm-automator create secret generic ai-helm-automator-secrets \
+  --from-literal=GEMINI_API_KEY="your_key_here" \
+  --from-literal=GITHUB_TOKEN="your_token_here" \
+  --from-literal=GITHUB_REPO="username/repo-name" \
+  --from-literal=WEBHOOK_URL="your_webhook_url"
+
+./scripts/kind-up.sh
+```
+See [docs/kubernetes.md](docs/kubernetes.md) for `kubectl port-forward`, upgrade, rollback, logs, and troubleshooting.
+
 ---
 
 ### Alternate: Manual Setup (Local Python)
