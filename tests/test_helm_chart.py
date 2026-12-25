@@ -56,9 +56,19 @@ def test_helm_lint_and_template_render_expected_resources() -> None:
 
     assert "ConfigMap" in kinds
     assert "PersistentVolumeClaim" in kinds
+    assert "CronJob" in kinds
     assert kinds.count("Deployment") == 2
     assert kinds.count("Service") == 2
     assert "Ingress" not in kinds
+
+    cronjob = next(d for d in docs if d["kind"] == "CronJob")
+    assert cronjob["spec"]["schedule"] == "0 8 * * 1"
+    assert (
+        cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"]["securityContext"][
+            "runAsNonRoot"
+        ]
+        is True
+    )
 
     backend_dep = next(
         d
