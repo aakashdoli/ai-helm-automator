@@ -79,3 +79,16 @@ frontend:
   securityContext:
     runAsNonRoot: true
     runAsUser: 1000
+
+weeklyReport:
+  enabled: true
+  # Every Monday morning at 08:00 UTC.
+  schedule: "0 8 * * 1"
+  dryRun: false
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi

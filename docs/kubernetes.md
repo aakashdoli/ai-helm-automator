@@ -87,7 +87,17 @@ kubectl -n ai-helm-automator logs -l app.kubernetes.io/component=backend -f
 kubectl -n ai-helm-automator logs -l app.kubernetes.io/component=frontend -f
 ```
 
-## 7. Upgrade & Roll Back a Release
+## 7. Trigger the Weekly Slack Summary CronJob Manually
+
+The Helm chart installs a Kubernetes `CronJob` (`ai-helm-automator-weekly-report`) scheduled every Monday at `08:00 UTC` (`0 8 * * 1`). To trigger it manually right now (make sure `WEBHOOK_URL` is set in `ai-helm-automator-secrets`, or install with `--set weeklyReport.dryRun=true` to print to logs):
+
+```bash
+kubectl -n ai-helm-automator create job --from=cronjob/ai-helm-automator-weekly-report manual-weekly-report-1
+kubectl -n ai-helm-automator wait --for=condition=complete job/manual-weekly-report-1 --timeout=60s
+kubectl -n ai-helm-automator logs job/manual-weekly-report-1
+```
+
+## 8. Upgrade & Roll Back a Release
 
 ```bash
 # Example upgrade (e.g., changing the configured Gemini model)
