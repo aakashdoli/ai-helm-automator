@@ -33,25 +33,22 @@ graph TD
 - `src/app.py` & `src/pages/1_AI_Value.py`: Streamlit review UI (Accept / Edit / Reject + diff viewer) and **AI Value** dashboard.
 - `src/weekly_report.py`: Weekly Slack summary CLI (`--dry-run` supported) run by the Kubernetes `CronJob`.
 - `charts/ai-helm-automator/`: Self-compliant Helm chart (validated by `data/schema.json`).
-- `scripts/`: `kind-up.sh`, `kind-down.sh`, and `seed_sample.py`.
+- `scripts/`: `kind-up.sh`, `kind-down.sh`, `seed_sample.py`, and `evaluate.py`.
 
 ---
 
 ## Screenshots & Sample Outputs
 
-### Diff & Review UI
-![Main UI](docs/ui_main.png)
-![Analysis Diff View](docs/ui_analysis.png)
+### UI Screenshots
+*(Outdated screenshots removed. Fresh screenshots of the review diff view, AI Value dashboard, and live Slack message will be added after the user evaluation session.)*
 
-*(Tip: Run `python scripts/seed_sample.py` and toggle **Show SAMPLE DATA** on the **AI Value** page to preview the dashboard charts with clearly labeled `SAMPLE DATA`, or capture fresh screenshots after running your own real review session.)*
-
-### Weekly Slack Summary (from real `kind` CronJob dry-run)
+### Weekly Slack Summary (Test Output — Fake AI Dry-Run in `kind`)
 ```text
-This week: 1 fixes proposed, 0 decided yet (1 pending). Most common issue: image.
+[TEST DATA] This week: 1 fix proposed, 0 decided yet (1 pending). Most common issue: image.
 ```
-When decided fixes exist in the trailing 7 days, `src/weekly_report.py` posts:
+When decided real fixes exist in the trailing 7 days, `src/weekly_report.py` posts:
 ```text
-This week: {proposed} fixes proposed, {accepted} of {decided} decided were accepted ({rate}%). Most common issue: {top_error}. Lowest acceptance: {weak_error}.
+This week: {proposed} fix/fixes proposed, {accepted} of {decided} decided were accepted ({rate}%). Most common issue: {top_error}. Lowest acceptance: {weak_error}.
 ```
 With zero fixes in the week, it sends `No fixes this week.`
 
@@ -129,7 +126,7 @@ Every metric uses the same definitions across `src/events.py`, `/api/metrics`, t
 
 ## Real Test Results
 
-- **Automated test suite:** `46 passed` in pytest (no Gemini key required), `ruff check` clean, `helm lint` + `helm template` clean, and chart `values.yaml` passes `data/schema.json`.
+- **Automated test suite:** `60 passed` in pytest (no Gemini key required), `ruff check` clean, `helm lint` + `helm template` clean, and chart `values.yaml` passes `data/schema.json`.
 - **Live `kind` persistence check:** Verified `POST /api/analyze` saved an event to `/app/state/events.db`, deleted the backend pod, waited for `Recreate` rollout, and confirmed `GET /api/events` still returned the saved event.
 - **Live Gemini evaluation (`n = 12` example services, `gemini-3.5-flash-lite`, 25 Dec 2026):** See [docs/findings.md](docs/findings.md) for the full before/after report. In summary, after fixing silent fake `v1.0.0` tags, inconsistent UIDs, and transient `503` failures:
   - Compliant services skipped AI: **2 / 2**

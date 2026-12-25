@@ -2,7 +2,9 @@
 
 **Date:** 25 December 2026  
 **Model:** `gemini-3.5-flash-lite`  
-**Dataset:** 12 example services in `microservices/*/values.yaml` (10 non-compliant, 2 already compliant) checked against `data/schema.json`.
+**Dataset:** 12 example services in `microservices/*/values.yaml` (10 non-compliant, 2 already compliant) checked against `data/schema.json`.  
+**Raw logs archived:** [docs/evaluation/2026-12-25-baseline-raw.json](evaluation/2026-12-25-baseline-raw.json) and [docs/evaluation/2026-12-25-after-raw.json](evaluation/2026-12-25-after-raw.json).  
+**Repeat this evaluation:** Run `python scripts/evaluate.py` (uses a separate temporary SQLite database and saves timestamped JSON under `docs/evaluation/`).
 
 ---
 

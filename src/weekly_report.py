@@ -40,12 +40,23 @@ def fetch_weekly_metrics(
     return response.json()
 
 
+def _fix_word(count: int) -> str:
+    return "fix" if count == 1 else "fixes"
+
+
 def format_weekly_message(metrics: dict[str, Any]) -> str:
     """Format a concise, honest weekly summary message.
 
     Never emits misleading percentages when there are zero proposed or zero decided fixes.
     """
-    prefix = "[SAMPLE DATA] " if metrics.get("source") == "sample" else ""
+    source = metrics.get("source")
+    if source == "sample":
+        prefix = "[SAMPLE DATA] "
+    elif source == "test":
+        prefix = "[TEST DATA] "
+    else:
+        prefix = ""
+
     proposed = int(metrics.get("proposed", 0))
     if proposed == 0:
         return f"{prefix}No fixes this week."
@@ -57,10 +68,11 @@ def format_weekly_message(metrics: dict[str, Any]) -> str:
     error_stats: list[dict[str, Any]] = list(metrics.get("error_type_stats", []))
 
     top_error = error_stats[0]["error_type"] if error_stats else "none"
+    fix_label = _fix_word(proposed)
 
     if decided == 0 or rate_pct is None:
         return (
-            f"{prefix}This week: {proposed} fixes proposed, 0 decided yet "
+            f"{prefix}This week: {proposed} {fix_label} proposed, 0 decided yet "
             f"({pending} pending). Most common issue: {top_error}."
         )
 
@@ -82,7 +94,7 @@ def format_weekly_message(metrics: dict[str, Any]) -> str:
         weak_error = "none"
 
     return (
-        f"{prefix}This week: {proposed} fixes proposed, {accepted} of {decided} decided "
+        f"{prefix}This week: {proposed} {fix_label} proposed, {accepted} of {decided} decided "
         f"were accepted ({rate_pct}%). Most common issue: {top_error}. "
         f"Lowest acceptance: {weak_error}."
     )
@@ -155,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--source",
-        choices=("real", "sample"),
+        choices=("real", "sample", "test"),
         default="real",
         help="Data source to report on (default: real).",
     )
