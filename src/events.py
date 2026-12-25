@@ -10,7 +10,7 @@ import os
 import sqlite3
 import statistics
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -341,6 +341,12 @@ class EventStore:
             rows = conn.execute(query, params).fetchall()
         return [_row_to_event(row) for row in rows]
 
+    def clear_sample_events(self) -> int:
+        """Delete only synthetic sample events, leaving real events untouched."""
+        with self._connect() as conn:
+            cursor = conn.execute("DELETE FROM fix_events WHERE source = 'sample'")
+            return cursor.rowcount
+
 
 def compute_metrics(
     events: list[dict[str, Any]],
@@ -447,6 +453,37 @@ def compute_metrics(
         if event.get("pr_status") in pr_status_counts:
             pr_status_counts[event["pr_status"]] += 1
 
+    # Weekly counts grouped by ISO week Monday (YYYY-MM-DD).
+    weekly_buckets: dict[str, dict[str, Any]] = {}
+    for event in events:
+        created_raw = event.get("created_at")
+        if not created_raw:
+            continue
+        try:
+            dt = datetime.fromisoformat(str(created_raw).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        week_start = (dt - timedelta(days=dt.weekday())).date().isoformat()
+        iso_year, iso_week, _ = dt.isocalendar()
+        week_label = f"{iso_year}-W{iso_week:02d}"
+        bucket = weekly_buckets.setdefault(
+            week_start,
+            {
+                "week_start": week_start,
+                "week": week_label,
+                "proposed": 0,
+                "decided": 0,
+                "accepted_total": 0,
+            },
+        )
+        bucket["proposed"] += 1
+        if event["decision"] in FINAL_DECISIONS:
+            bucket["decided"] += 1
+        if event["decision"] in ACCEPTED_DECISIONS:
+            bucket["accepted_total"] += 1
+
+    fixes_per_week = [weekly_buckets[k] for k in sorted(weekly_buckets.keys())]
+
     return {
         "proposed": proposed,
         "decided": decided,
@@ -470,4 +507,5 @@ def compute_metrics(
         "error_type_stats": error_type_stats,
         "reject_reason_counts": reject_reason_counts,
         "pr_status_counts": pr_status_counts,
+        "fixes_per_week": fixes_per_week,
     }
