@@ -199,14 +199,15 @@ def build_error_type_dataframe(metrics: dict[str, Any]) -> pd.DataFrame:
 def build_weekly_dataframe(metrics: dict[str, Any]) -> pd.DataFrame:
     weekly = metrics.get("fixes_per_week", [])
     if not weekly:
-        return pd.DataFrame(columns=["Week", "Proposed", "Decided", "Accepted"])
+        return pd.DataFrame(columns=["Week", "Proposed", "Accepted", "Rejected", "Pending"])
     return pd.DataFrame(
         [
             {
                 "Week": row["week"],
                 "Proposed": row["proposed"],
-                "Decided": row["decided"],
                 "Accepted": row["accepted_total"],
+                "Rejected": row["rejected"],
+                "Pending": row["pending"],
             }
             for row in weekly
         ]
@@ -290,24 +291,23 @@ def render_dashboard() -> None:
         st.error(metrics_err or "Failed to load metrics.")
         return
 
-    # Top-level KPIs (always display counts behind every percentage).
+    # Top-level KPIs (always display counts behind every percentage, without growth arrows).
     k1, k2, k3, k4 = st.columns([1.0, 1.15, 1.25, 1.5])
     with k1:
-        st.metric(
-            f"Fixes Proposed{data_tag}",
-            str(metrics["proposed"]),
-            f"{metrics['decided']} decided | {metrics['pending']} pending",
-            delta_color="off",
-        )
+        st.metric(f"Fixes Proposed{data_tag}", str(metrics["proposed"]))
+        st.caption(f"{metrics['decided']} decided | {metrics['pending']} pending")
     with k2:
         val, cap = format_acceptance_kpi(metrics)
-        st.metric(f"Acceptance Rate{data_tag}", val, cap, delta_color="off")
+        st.metric(f"Acceptance Rate{data_tag}", val)
+        st.caption(cap)
     with k3:
         val, cap = format_review_time_kpi(metrics)
-        st.metric(f"Median Review Time{data_tag}", val, cap, delta_color="off")
+        st.metric(f"Median Review Time{data_tag}", val)
+        st.caption(cap)
     with k4:
         val, cap = format_time_saved_kpi(metrics)
-        st.metric(f"Estimated Time Saved{data_tag}", val, cap, delta_color="off")
+        st.metric(f"Estimated Time Saved{data_tag}", val)
+        st.caption(cap)
 
     if metrics["proposed"] == 0:
         if use_sample:
@@ -324,11 +324,11 @@ def render_dashboard() -> None:
 
     st.divider()
 
-    # Fixes per week
+    # Fixes per week: stack mutually exclusive outcomes so bar height == fixes proposed.
     st.subheader(f"Fixes per Week{data_tag}")
     weekly_df = build_weekly_dataframe(metrics)
     if not weekly_df.empty:
-        st.bar_chart(weekly_df.set_index("Week")[["Proposed", "Accepted"]])
+        st.bar_chart(weekly_df.set_index("Week")[["Accepted", "Rejected", "Pending"]])
         st.dataframe(weekly_df, use_container_width=True, hide_index=True)
 
     st.divider()

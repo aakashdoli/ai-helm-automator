@@ -100,6 +100,22 @@ def test_dashboard_helpers_work_with_no_data_real_data_and_sample_data(tmp_path:
     assert rej_df["Count"].sum() == sample_metrics["rejected"]
 
 
+def test_weekly_stacked_outcomes_equal_proposed_without_double_counting(tmp_path: Path) -> None:
+    dash = _load_dashboard_module()
+    db_path = tmp_path / "events.db"
+    seed_sample_events(db_path=db_path, reset=True)
+    store = EventStore(db_path)
+
+    metrics = compute_metrics(store.list_events(source="sample"))
+    weekly_df = dash.build_weekly_dataframe(metrics)
+
+    assert list(weekly_df.columns) == ["Week", "Proposed", "Accepted", "Rejected", "Pending"]
+    # Each stacked bar (Accepted + Rejected + Pending) must equal Proposed for that week.
+    stacked_totals = weekly_df["Accepted"] + weekly_df["Rejected"] + weekly_df["Pending"]
+    assert (stacked_totals == weekly_df["Proposed"]).all()
+    assert int(stacked_totals.sum()) == metrics["proposed"] == 27
+
+
 def test_refresh_open_prs_updates_merged_and_closed_via_patch_api(monkeypatch) -> None:
     from types import SimpleNamespace
     from unittest.mock import MagicMock

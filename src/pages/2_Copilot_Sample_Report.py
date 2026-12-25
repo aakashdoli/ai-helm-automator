@@ -55,12 +55,14 @@ def aggregate_copilot_by_team(
     for team, stats in sorted(buckets.items()):
         shown = stats["shown"]
         accepted = stats["accepted"]
+        not_accepted = max(0, shown - accepted)
         rate = round((accepted / shown) * 100, 1) if shown > 0 else 0.0
         rows.append(
             {
                 "Team (SAMPLE DATA)": team,
                 "Suggestions Shown (SAMPLE DATA)": shown,
                 "Suggestions Accepted (SAMPLE DATA)": accepted,
+                "Not Accepted (SAMPLE DATA)": not_accepted,
                 "Acceptance Rate % (SAMPLE DATA)": rate,
                 "Summary (SAMPLE DATA)": f"{rate:.1f}% ({accepted}/{shown})",
             }
@@ -94,16 +96,14 @@ def render_page() -> None:
     with k2:
         st.metric("Suggestions Accepted (SAMPLE DATA)", str(total_accepted))
     with k3:
-        st.metric(
-            "Overall Acceptance Rate (SAMPLE DATA)",
-            f"{overall_rate:.1f}%",
-            f"{total_accepted} of {total_shown} shown (SAMPLE DATA)",
-        )
+        st.metric("Overall Acceptance Rate (SAMPLE DATA)", f"{overall_rate:.1f}%")
+        st.caption(f"{total_accepted} of {total_shown} shown (SAMPLE DATA)")
 
     st.divider()
     st.subheader("Suggestions Shown vs. Accepted per Team (SAMPLE DATA)")
+    # Stack mutually exclusive counts so each bar's height equals Suggestions Shown.
     chart_df = df.set_index("Team (SAMPLE DATA)")[
-        ["Suggestions Shown (SAMPLE DATA)", "Suggestions Accepted (SAMPLE DATA)"]
+        ["Suggestions Accepted (SAMPLE DATA)", "Not Accepted (SAMPLE DATA)"]
     ]
     st.bar_chart(chart_df)
 

@@ -521,6 +521,8 @@ def compute_metrics(
                 "proposed": 0,
                 "decided": 0,
                 "accepted_total": 0,
+                "rejected": 0,
+                "pending": 0,
             },
         )
         bucket["proposed"] += 1
@@ -528,6 +530,10 @@ def compute_metrics(
             bucket["decided"] += 1
         if event["decision"] in ACCEPTED_DECISIONS:
             bucket["accepted_total"] += 1
+        elif event["decision"] == "rejected":
+            bucket["rejected"] += 1
+        elif event["decision"] == "pending":
+            bucket["pending"] += 1
 
     fixes_per_week = [weekly_buckets[k] for k in sorted(weekly_buckets.keys())]
 
