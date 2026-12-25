@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import yaml
-from jsonschema import Draft7Validator, exceptions as jsonschema_exceptions
+from jsonschema import Draft7Validator
+from jsonschema import exceptions as jsonschema_exceptions
 
 _MISSING_PROPERTY_RE = re.compile(r"^'([^']+)' is a required property$")
 

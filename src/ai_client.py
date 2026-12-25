@@ -116,3 +116,38 @@ class GeminiAIClient:
             raise
         except Exception as exc:
             raise AIResponseError(f"AI generation failed: {exc}") from exc
+
+
+class DeterministicFakeAIClient:
+    """Deterministic local AI client used only when USE_FAKE_AI=true (e.g., CI kind smoke tests)."""
+
+    def is_configured(self) -> bool:
+        return True
+
+    def generate_fix(self, prompt: str, model_name: str) -> AIGenerationResult:
+        patch = {
+            "replicaCount": 2,
+            "image": {"repository": "ghcr.io/example/service", "tag": "1.0.0"},
+            "resources": {
+                "requests": {"cpu": "100m", "memory": "128Mi"},
+                "limits": {"cpu": "250m", "memory": "256Mi"},
+            },
+            "livenessProbe": {
+                "httpGet": {"path": "/healthz", "port": 8080},
+                "initialDelaySeconds": 10,
+                "periodSeconds": 15,
+            },
+            "readinessProbe": {
+                "httpGet": {"path": "/readyz", "port": 8080},
+                "initialDelaySeconds": 5,
+                "periodSeconds": 10,
+            },
+            "securityContext": {"runAsNonRoot": True, "runAsUser": 1000},
+        }
+        return AIGenerationResult(
+            fix=AIFixResponse(
+                patch=patch,
+                reasoning=f"Deterministic fake AI compliance defaults ({model_name}).",
+            ),
+            token_count=150,
+        )

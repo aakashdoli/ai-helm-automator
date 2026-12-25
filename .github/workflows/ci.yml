@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  lint-and-test:
+    name: Lint, Tests, and Helm Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Lint Python with ruff
+        run: ruff check src tests scripts
+
+      - name: Run pytest (without Gemini key)
+        env:
+          GEMINI_API_KEY: ""
+        run: pytest -v
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+
+      - name: Helm lint and template
+        run: |
+          helm lint charts/ai-helm-automator
+          helm template ai-helm-automator charts/ai-helm-automator > /dev/null
+
+  build-and-kind-smoke:
+    name: Build Images and Smoke Test on kind
+    runs-on: ubuntu-latest
+    needs: lint-and-test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build backend and frontend Docker images
+        run: |
+          docker build -t ai-helm-automator-backend:${{ github.sha }} -f Dockerfile.backend .
+          docker build -t ai-helm-automator-frontend:${{ github.sha }} -f Dockerfile.frontend .
+
+      - name: Create temporary kind cluster in runner
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: ci-ai-helm-automator
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+
+      - name: Load images into kind
+        run: |
+          kind load docker-image ai-helm-automator-backend:${{ github.sha }} --name ci-ai-helm-automator
+          kind load docker-image ai-helm-automator-frontend:${{ github.sha }} --name ci-ai-helm-automator
+
+      - name: Install Helm chart with fake AI client enabled
+        run: |
+          helm upgrade --install ai-helm-automator charts/ai-helm-automator \
+            --namespace ai-helm-automator \
+            --create-namespace \
+            --set backend.image.tag=${{ github.sha }} \
+            --set frontend.image.tag=${{ github.sha }} \
+            --set config.useFakeAi=true
+
+      - name: Wait for deployments to be ready
+        run: |
+          kubectl -n ai-helm-automator rollout status deployment/ai-helm-automator-backend --timeout=180s
+          kubectl -n ai-helm-automator rollout status deployment/ai-helm-automator-frontend --timeout=180s
+          kubectl -n ai-helm-automator get pods,svc,pvc
+
+      - name: Smoke test /healthz and full /api/analyze with fake AI client
+        run: |
+          kubectl -n ai-helm-automator exec deployment/ai-helm-automator-backend -- python -c "
+          import json, urllib.request
+          health = json.loads(urllib.request.urlopen('http://localhost:8000/healthz', timeout=10).read().decode())
+          assert health == {'status': 'ok'}, f'Unexpected healthz: {health}'
+
+          schema = open('/app/data/schema.json').read()
+          payload = json.dumps({
+              'yaml_content': 'replicaCount: 1\n',
+              'schema_content': schema,
+              'service_name': 'ci-smoke-service',
+              'team_name': 'platform',
+          }).encode()
+          req = urllib.request.Request(
+              'http://localhost:8000/api/analyze',
+              data=payload,
+              headers={'Content-Type': 'application/json'},
+          )
+          resp = json.loads(urllib.request.urlopen(req, timeout=20).read().decode())
+          assert resp['status'] == 'fixed', f'Unexpected analyze response: {resp}'
+          assert resp['compliant'] is True
+          assert resp['ai_called'] is True
+          assert resp['fix_id'] is not None
+
+          events = json.loads(urllib.request.urlopen('http://localhost:8000/api/events', timeout=10).read().decode())
+          assert any(e['fix_id'] == resp['fix_id'] for e in events), 'Recorded event missing from SQLite'
+          print('CI kind smoke test passed:', resp['fix_id'])
+          "
+
+  publish-ghcr:
+    name: Push Images to GHCR (main only)
+    runs-on: ubuntu-latest
+    needs: build-and-kind-smoke
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push images tagged with commit SHA
+        run: |
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          BACKEND_IMAGE="ghcr.io/${OWNER}/ai-helm-automator-backend:${{ github.sha }}"
+          FRONTEND_IMAGE="ghcr.io/${OWNER}/ai-helm-automator-frontend:${{ github.sha }}"
+          docker build -t "${BACKEND_IMAGE}" -f Dockerfile.backend .
+          docker build -t "${FRONTEND_IMAGE}" -f Dockerfile.frontend .
+          docker push "${BACKEND_IMAGE}"
+          docker push "${FRONTEND_IMAGE}"

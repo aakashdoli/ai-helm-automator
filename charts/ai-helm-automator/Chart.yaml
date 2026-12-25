@@ -1,0 +1,6 @@
+apiVersion: v2
+name: ai-helm-automator
+description: Helm chart for AI Helm Automator (FastAPI compliance engine + Streamlit dashboard)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

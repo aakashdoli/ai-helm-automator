@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from typing import Any
 
@@ -16,6 +17,7 @@ from src.ai_client import (
     AIFixResponse,
     AIGenerationResult,
     AIResponseError,
+    DeterministicFakeAIClient,
     GeminiAIClient,
     get_default_model,
 )
@@ -48,6 +50,8 @@ app = FastAPI(
 
 def get_ai_client() -> AIClient:
     """Dependency provider for the AI client (overridable in tests)."""
+    if os.getenv("USE_FAKE_AI", "").strip().lower() in ("1", "true", "yes"):
+        return DeterministicFakeAIClient()
     return GeminiAIClient()
 
 

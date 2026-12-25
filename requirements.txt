@@ -10,6 +10,7 @@ requests==2.34.2
 streamlit==1.69.0
 uvicorn==0.58.0
 
-# Test dependencies
+# Test & lint dependencies
 httpx==0.29.0
 pytest==9.2.0
+ruff==0.17.8

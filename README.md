@@ -4,6 +4,7 @@
 
 ### GenAI-Powered Kubernetes Compliance — Enterprise Analysis Engine & Dashboard
 
+![CI](https://github.com/aakashdoli/ai-helm-automator/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=for-the-badge&logo=fastapi&logoColor=white)
 ![Streamlit](https://img.shields.io/badge/Streamlit-1.42+-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white)
@@ -79,6 +80,22 @@ docker-compose up --build
 ```
 - **Dashboard**: [http://localhost:8501](http://localhost:8501)
 - **API Engine**: [http://localhost:8000/docs](http://localhost:8000/docs)
+
+### Kubernetes Quick Start (kind + Helm)
+Create the existing Secret (optional if testing without live Gemini/GitHub keys), then deploy to a local `kind` cluster:
+```bash
+kubectl create namespace ai-helm-automator --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n ai-helm-automator create secret generic ai-helm-automator-secrets \
+  --from-literal=GEMINI_API_KEY="your_key_here" \
+  --from-literal=GITHUB_TOKEN="your_token_here" \
+  --from-literal=GITHUB_REPO="username/repo-name" \
+  --from-literal=WEBHOOK_URL="your_webhook_url"
+
+./scripts/kind-up.sh
+```
+See [docs/kubernetes.md](docs/kubernetes.md) for `kubectl port-forward`, upgrade, rollback, logs, and troubleshooting.
+
+> **CI Deployment Note:** GitHub Actions cannot reach a local `kind` cluster on a developer laptop. On every pull request, CI spins up a temporary `kind` cluster inside the GitHub runner, installs the Helm chart with the fake AI client enabled, and verifies `/healthz` and a full `/api/analyze` request. On merge to `main`, CI also pushes both images to GitHub Container Registry (`ghcr.io`) tagged with the commit SHA.
 
 ---
 

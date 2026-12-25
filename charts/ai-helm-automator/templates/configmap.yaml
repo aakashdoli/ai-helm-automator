@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ai-helm-automator.fullname" . }}-config
+  labels:
+    {{- include "ai-helm-automator.labels" . | nindent 4 }}
+data:
+  GEMINI_MODEL: {{ .Values.config.geminiModel | quote }}
+  EVENTS_DB_PATH: {{ .Values.config.eventsDbPath | quote }}
+  MANUAL_FIX_TIME_SECONDS: {{ .Values.config.manualFixTimeSeconds | quote }}
+  USE_FAKE_AI: {{ .Values.config.useFakeAi | quote }}
+  API_URL: {{ printf "http://%s-backend:%v" (include "ai-helm-automator.fullname" .) .Values.backend.service.port | quote }}
