@@ -1,0 +1,20 @@
+{
+  "run_label": "2026-12-25 baseline (before prompt and transient-retry changes)",
+  "recorded_at_utc": "2026-12-25T07:46:15Z",
+  "model_name": "gemini-3.5-flash-lite",
+  "note": "Archived verbatim from the original inline evaluation run executed before scripts/evaluate.py was committed.",
+  "raw_output_lines": [
+    "analytics-worker       | OK retries=0 ms=1989 tok=1646 | tag=0.14.3 | lp={'path': '/healthz', 'port': 8080} | rp={'path': '/readyz', 'port': 8080} | req={'memory': '512Mi', 'cpu': '100m'} lim={'cpu': '500m', 'memory': '1Gi'} | sc={'runAsNonRoot': True, 'runAsUser': 1000}",
+    "auth-service           | OK retries=0 ms=2878 tok=1585 | tag=4.0.2 | lp={'path': '/healthz', 'port': 8443} | rp={'path': '/readyz', 'port': 8443} | req={'cpu': '100m', 'memory': '128Mi'} lim={'cpu': '500m', 'memory': '512Mi'} | sc={'runAsNonRoot': True, 'runAsUser': 1000}",
+    "billing-service        | COMPLIANT (ai_called=False)",
+    "cart-service           | HTTP 502 | {'detail': \"AI generation failed: 503 UNAVAILABLE. {'error': {'code': 503, 'message': 'This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.', 'status': 'UNAVAILABLE'}}\"}",
+    "catalog-service        | COMPLIANT (ai_called=False)",
+    "inventory-service      | OK retries=0 ms=2968 tok=1557 | tag=v1.0.0 | lp={'path': '/live', 'port': 8080} | rp={'path': '/ready', 'port': 8080} | req={'cpu': '100m', 'memory': '128Mi'} lim={'cpu': '300m', 'memory': '256Mi'} | sc={'runAsNonRoot': True, 'runAsUser': 1001}",
+    "notification-service   | OK retries=0 ms=3957 tok=1628 | tag=1.9.0 | lp={'path': '/healthz', 'port': 8080} | rp={'path': '/readyz', 'port': 8080} | req={'cpu': '100m', 'memory': '128Mi'} lim={'cpu': '500m', 'memory': '512Mi'} | sc={'runAsNonRoot': True, 'runAsUser': 1000}",
+    "order-service          | OK retries=0 ms=4224 tok=1579 | tag=3.1.0 | lp={'path': '/health', 'port': 8080} | rp={'path': '/ready', 'port': 8080} | req={'cpu': '200m', 'memory': '256Mi'} lim={'cpu': '500m', 'memory': '512Mi'} | sc={'runAsNonRoot': True, 'runAsUser': 1000}",
+    "payment-service        | OK retries=0 ms=1733 tok=1719 | tag=v1.0.0 | lp={'path': '/healthz', 'port': 8080} | rp={'path': '/readyz', 'port': 8080} | req={'cpu': '100m', 'memory': '128Mi'} lim={'cpu': '500m', 'memory': '512Mi'} | sc={'runAsNonRoot': True, 'runAsUser': 10001}",
+    "search-service         | OK retries=0 ms=4221 tok=1574 | tag=2.8.4 | lp={'path': '/_health', 'port': 9200} | rp={'path': '/_health', 'port': 9200} | req={'cpu': '250m', 'memory': '512Mi'} lim={'cpu': '1', 'memory': '512Mi'} | sc={'runAsNonRoot': True, 'runAsUser': 1000}",
+    "shipping-service       | OK retries=0 ms=1338 tok=1593 | tag=v1.0.0 | lp={'path': '/healthz', 'port': 8080} | rp={'path': '/readyz', 'port': 8080} | req={'cpu': '100m', 'memory': '128Mi'} lim={'cpu': '250m', 'memory': '256Mi'} | sc={'runAsNonRoot': True, 'runAsUser': 10001}",
+    "user-service           | OK retries=0 ms=4008 tok=1597 | tag=2.3.1 | lp={'path': '/healthz', 'port': 8000} | rp={'path': '/readyz', 'port': 8000} | req={'cpu': '150m', 'memory': '256Mi'} lim={'cpu': '300m', 'memory': '512Mi'} | sc={'runAsNonRoot': True, 'runAsUser': 10001}"
+  ]
+}

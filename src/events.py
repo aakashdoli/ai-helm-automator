@@ -43,10 +43,15 @@ PR_STATUSES: tuple[str, ...] = (
 SOURCES: tuple[str, ...] = (
     "real",
     "sample",
+    "test",
 )
 
 MAX_REVIEW_TIME_SECONDS = 30 * 60  # Exclude reviews > 30 minutes (walked away).
 DEFAULT_DB_PATH = "state/events.db"
+
+
+class DecisionConflictError(RuntimeError):
+    """Raised when attempting to decide a fix that already has a decision."""
 
 
 def get_db_path() -> Path:
@@ -243,7 +248,11 @@ class EventStore:
         pr_url: str | None = None,
         pr_status: str | None = None,
     ) -> dict[str, Any] | None:
-        """Record a user's Accept, Edit+Accept, or Reject decision for a fix."""
+        """Atomically claim and record a decision for a pending fix.
+
+        Raises DecisionConflictError if the fix was already decided, preserving the
+        first decision untouched. Returns None if fix_id does not exist.
+        """
         if decision not in FINAL_DECISIONS:
             raise ValueError(
                 f"Decision update must be one of {FINAL_DECISIONS}, got '{decision}'."
@@ -259,7 +268,7 @@ class EventStore:
                     review_time_seconds = ?,
                     pr_url = COALESCE(?, pr_url),
                     pr_status = COALESCE(?, pr_status)
-                WHERE fix_id = ?
+                WHERE fix_id = ? AND decision = 'pending'
                 """,
                 (
                     decision,
@@ -271,7 +280,45 @@ class EventStore:
                 ),
             )
             if cursor.rowcount == 0:
-                return None
+                existing = conn.execute(
+                    "SELECT decision FROM fix_events WHERE fix_id = ?",
+                    (fix_id,),
+                ).fetchone()
+                if existing is None:
+                    return None
+                raise DecisionConflictError(
+                    f"Fix event '{fix_id}' was already decided as '{existing['decision']}'."
+                )
+
+        return self.get_event(fix_id)
+
+    def release_decision(self, fix_id: str) -> dict[str, Any] | None:
+        """Release a claimed decision back to 'pending' if PR creation failed.
+
+        Refuses to release once a PR URL has been attached.
+        """
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE fix_events
+                SET decision = 'pending',
+                    reject_reason = NULL,
+                    review_time_seconds = NULL,
+                    pr_status = NULL
+                WHERE fix_id = ? AND pr_url IS NULL
+                """,
+                (fix_id,),
+            )
+            if cursor.rowcount == 0:
+                existing = conn.execute(
+                    "SELECT pr_url FROM fix_events WHERE fix_id = ?",
+                    (fix_id,),
+                ).fetchone()
+                if existing is None:
+                    return None
+                raise DecisionConflictError(
+                    f"Fix event '{fix_id}' already has a PR ({existing['pr_url']}) and cannot be released."
+                )
 
         return self.get_event(fix_id)
 

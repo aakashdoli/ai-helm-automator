@@ -98,3 +98,72 @@ def test_dashboard_helpers_work_with_no_data_real_data_and_sample_data(tmp_path:
     assert "Acceptance Summary" in err_df.columns
     rej_df = dash.build_reject_reasons_dataframe(sample_metrics)
     assert rej_df["Count"].sum() == sample_metrics["rejected"]
+
+
+def test_refresh_open_prs_updates_merged_and_closed_via_patch_api(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    import requests
+
+    dash = _load_dashboard_module()
+
+    events = [
+        {
+            "fix_id": "fix-merged",
+            "pr_status": "open",
+            "pr_url": "https://github.com/acme/repo/pull/10",
+        },
+        {
+            "fix_id": "fix-closed",
+            "pr_status": "open",
+            "pr_url": "https://github.com/acme/repo/pull/11",
+        },
+        {
+            "fix_id": "fix-still-open",
+            "pr_status": "open",
+            "pr_url": "https://github.com/acme/repo/pull/12",
+        },
+        {
+            "fix_id": "fix-already-merged",
+            "pr_status": "merged",
+            "pr_url": "https://github.com/acme/repo/pull/9",
+        },
+    ]
+
+    prs = {
+        10: SimpleNamespace(merged=True, state="closed"),
+        11: SimpleNamespace(merged=False, state="closed"),
+        12: SimpleNamespace(merged=False, state="open"),
+    }
+    repo = MagicMock()
+    repo.get_pull.side_effect = lambda num: prs[num]
+    gh = MagicMock()
+    gh.get_repo.return_value = repo
+
+    patch_calls: list[tuple[str, dict]] = []
+
+    def fake_patch(url, json=None, timeout=None):
+        patch_calls.append((url, json))
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        return resp
+
+    monkeypatch.setattr(requests, "patch", fake_patch)
+
+    summary = dash.refresh_open_prs(
+        events,
+        api_base_url="http://backend:8000",
+        github_client=gh,
+    )
+
+    assert summary["checked"] == 3
+    assert summary["updated"] == 2
+    assert summary["merged"] == 1
+    assert summary["closed"] == 1
+    assert summary["still_open"] == 1
+    assert summary["errors"] == []
+    assert patch_calls == [
+        ("http://backend:8000/api/events/fix-merged/pr", {"pr_status": "merged"}),
+        ("http://backend:8000/api/events/fix-closed/pr", {"pr_status": "closed"}),
+    ]

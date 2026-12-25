@@ -143,6 +143,48 @@ def create_github_pr(
         )
 
 
+_GITHUB_PR_URL_RE = re.compile(r"^https?://github\.com/([^/]+/[^/]+)/pull/(\d+)/?$")
+
+
+def parse_github_pr_url(pr_url: str) -> tuple[str, int] | None:
+    """Extract `(owner/repo, pr_number)` from a GitHub pull request URL."""
+    match = _GITHUB_PR_URL_RE.match(pr_url.strip())
+    if not match:
+        return None
+    return match.group(1), int(match.group(2))
+
+
+def fetch_github_pr_status(
+    pr_url: str,
+    github_token: str | None = None,
+    github_client: Any = None,
+) -> tuple[str | None, str | None]:
+    """Read a PR from GitHub and return `('open' | 'merged' | 'closed', error_message)`."""
+    parsed = parse_github_pr_url(pr_url)
+    if parsed is None:
+        return None, f"Invalid GitHub PR URL: {pr_url}"
+
+    token = (github_token if github_token is not None else os.getenv("GITHUB_TOKEN", "")).strip()
+    if github_client is None and not token:
+        return None, "GITHUB_TOKEN is not configured."
+
+    repo_full_name, pr_number = parsed
+    try:
+        client = github_client if github_client is not None else Github(token)
+        repo = client.get_repo(repo_full_name)
+        pr = repo.get_pull(pr_number)
+        if getattr(pr, "merged", False):
+            return "merged", None
+        if getattr(pr, "state", "") == "closed":
+            return "closed", None
+        return "open", None
+    except GithubException as exc:
+        detail = exc.data.get("message") if isinstance(exc.data, dict) else str(exc)
+        return None, f"GitHub API error ({exc.status}): {detail}"
+    except Exception as exc:
+        return None, f"Failed to read PR status: {exc}"
+
+
 def send_webhook_notification(
     service_name: str,
     pr_url: str,

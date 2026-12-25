@@ -33,25 +33,22 @@ graph TD
 - `src/app.py` & `src/pages/1_AI_Value.py`: Streamlit review UI (Accept / Edit / Reject + diff viewer) and **AI Value** dashboard.
 - `src/weekly_report.py`: Weekly Slack summary CLI (`--dry-run` supported) run by the Kubernetes `CronJob`.
 - `charts/ai-helm-automator/`: Self-compliant Helm chart (validated by `data/schema.json`).
-- `scripts/`: `kind-up.sh`, `kind-down.sh`, and `seed_sample.py`.
+- `scripts/`: `kind-up.sh`, `kind-down.sh`, `seed_sample.py`, and `evaluate.py`.
 
 ---
 
 ## Screenshots & Sample Outputs
 
-### Diff & Review UI
-![Main UI](docs/ui_main.png)
-![Analysis Diff View](docs/ui_analysis.png)
+### UI Screenshots
+*(Outdated screenshots removed. Fresh screenshots of the review diff view, AI Value dashboard, and live Slack message will be added after the user evaluation session.)*
 
-*(Tip: Run `python scripts/seed_sample.py` and toggle **Show SAMPLE DATA** on the **AI Value** page to preview the dashboard charts with clearly labeled `SAMPLE DATA`, or capture fresh screenshots after running your own real review session.)*
-
-### Weekly Slack Summary (from real `kind` CronJob dry-run)
+### Weekly Slack Summary (Test Output — Fake AI Dry-Run in `kind`)
 ```text
-This week: 1 fixes proposed, 0 decided yet (1 pending). Most common issue: image.
+[TEST DATA] This week: 1 fix proposed, 0 decided yet (1 pending). Most common issue: image.
 ```
-When decided fixes exist in the trailing 7 days, `src/weekly_report.py` posts:
+When decided real fixes exist in the trailing 7 days, `src/weekly_report.py` posts:
 ```text
-This week: {proposed} fixes proposed, {accepted} of {decided} decided were accepted ({rate}%). Most common issue: {top_error}. Lowest acceptance: {weak_error}.
+This week: {proposed} fix/fixes proposed, {accepted} of {decided} decided were accepted ({rate}%). Most common issue: {top_error}. Lowest acceptance: {weak_error}.
 ```
 With zero fixes in the week, it sends `No fixes this week.`
 
@@ -123,20 +120,21 @@ Every metric uses the same definitions across `src/events.py`, `/api/metrics`, t
 - **Acceptance rate** = `(accepted + edited_then_accepted) / all decided fixes`. Pending fixes are shown separately and excluded from the denominator. Every percentage displays its underlying fix count.
 - **Review time** = **median** (not average) seconds from when a fix is shown to when a decision is made. Reviews over **30 minutes (1800s)** are excluded because the reviewer likely walked away; the excluded count is always reported.
 - **Estimated time saved per accepted fix** = `manual_fix_time - median_review_time`. `MANUAL_FIX_TIME_SECONDS` is measured by timing at least 5 manual fixes by hand (see [docs/user-test-guide.md](docs/user-test-guide.md)). Until configured, the app displays `"not measured yet"`.
-- **Real vs. Sample isolation:** Real (`source='real'`) and synthetic sample (`source='sample'`) events are never combined into one number. Real data is shown by default.
+- **Real vs. Sample vs. Test isolation:** Real (`source='real'`), synthetic sample (`source='sample'`), and fake-AI test (`source='test'`) events are never combined into one number. Real data is shown by default.
 
 ---
 
 ## Real Test Results
 
-- **Automated test suite:** `46 passed` in pytest (no Gemini key required), `ruff check` clean, `helm lint` + `helm template` clean, and chart `values.yaml` passes `data/schema.json`.
+- **Automated test suite:** `60 passed` in pytest (no Gemini key required), `ruff check` clean, `helm lint` + `helm template` clean, and chart `values.yaml` passes `data/schema.json`.
 - **Live `kind` persistence check:** Verified `POST /api/analyze` saved an event to `/app/state/events.db`, deleted the backend pod, waited for `Recreate` rollout, and confirmed `GET /api/events` still returned the saved event.
-- **Live Gemini evaluation (`n = 12` example services, `gemini-3.5-flash-lite`, 25 Dec 2026):** See [docs/findings.md](docs/findings.md) for the full before/after report. In summary, after fixing silent fake `v1.0.0` tags, inconsistent UIDs, and transient `503` failures:
-  - Compliant services skipped AI: **2 / 2**
-  - Non-compliant services passing schema on 1st try: **10 / 10** (up from 9 / 10 before transient retry)
-  - `image_tag` fixes avoiding silently invented `v1.0.0`: **3 / 3** (up from 0 / 3)
-  - New `security_context` fixes standardized to `runAsUser: 1000`: **5 / 5** (up from 2 / 5)
-  - Median latency / tokens: **1,899 ms** / **1,663 tokens** (`n = 10`)
+- **Live Gemini evaluation (`n = 12` example services, `gemini-3.5-flash-lite`, 25 Dec 2026):** See [docs/findings.md](docs/findings.md) and the archived raw logs in `docs/evaluation/` for the full before/after report:
+  - Compliant services skipped AI: **2 / 2** (`n = 2`)
+  - Non-compliant services completed without API error: **10 / 10** after vs. **9 / 10** before (`cart-service` failed with an upstream `503` before transient retry was added)
+  - Completed fixes passing `jsonschema` on 1st try: **10 / 10** after (`n = 10`) vs. **9 / 9** before (`n = 9`)
+  - `image_tag` fixes avoiding silently invented `v1.0.0`: **3 / 3** after vs. **0 / 3** before (`n = 3`)
+  - `security_context` fixes standardized to `runAsUser: 1000`: **5 / 5** after (`n = 5`) vs. **1 / 4** (`25%`) before (`n = 4`; `cart-service` had no baseline result due to the `503`, and 3 of 4 used `10001`)
+  - Median tokens per fix: **1,663** after (`n = 10`) vs. **1,593** before (`n = 9`); median response time was **1,898.5 ms** after vs. **2,968 ms** before (varies with Gemini server load, not a speedup from the prompt change)
 - **Human review acceptance rate & manual fix time:** **Not measured yet** — ready to run with 3–5 developers using [docs/user-test-guide.md](docs/user-test-guide.md) (target: 30+ real decisions).
 
 ---

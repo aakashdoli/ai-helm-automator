@@ -19,6 +19,7 @@ import streamlit.components.v1 as components
 from dotenv import load_dotenv
 
 from src.ai_client import get_supported_models
+from src.compliance import PLACEHOLDER_RELEASE_TAG, contains_placeholder
 from src.events import REJECT_REASONS
 from src.utils import (
     PRResult,
@@ -75,6 +76,13 @@ def compute_review_time_seconds(shown_at: float | None, now: float | None = None
     return max(0.0, round(current - shown_at, 2))
 
 
+def determine_acceptance_decision(proposed_yaml: str, submitted_yaml: str) -> str:
+    """Save 'accepted' when the YAML text was not changed, else 'edited_then_accepted'."""
+    if submitted_yaml.strip() == proposed_yaml.strip():
+        return "accepted"
+    return "edited_then_accepted"
+
+
 def request_ai_analysis(
     yaml_content: str,
     schema_content: str,
@@ -119,6 +127,32 @@ def request_ai_analysis(
     return None, f"API error ({response.status_code}): {detail}"
 
 
+def validate_yaml_via_api(
+    yaml_content: str,
+    schema_content: str,
+    api_base_url: str | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Check YAML syntax, JSON Schema, and placeholder absence on the backend (no AI call)."""
+    base = (api_base_url or get_api_base_url()).rstrip("/")
+    try:
+        response = requests.post(
+            f"{base}/api/validate",
+            json={"yaml_content": yaml_content, "schema_content": schema_content},
+            timeout=15,
+        )
+    except requests.RequestException as exc:
+        return None, f"Could not validate YAML via API ({base}): {exc}"
+
+    if response.ok:
+        return response.json(), None
+
+    try:
+        detail = response.json().get("detail", response.text)
+    except ValueError:
+        detail = response.text
+    return None, f"Validation request failed ({response.status_code}): {detail}"
+
+
 def submit_decision(
     fix_id: str,
     *,
@@ -127,12 +161,16 @@ def submit_decision(
     reject_reason: str | None = None,
     pr_url: str | None = None,
     pr_status: str | None = None,
-) -> tuple[dict[str, Any] | None, str | None]:
-    """Send the developer's Accept / Edit / Reject decision to the FastAPI backend."""
-    api_base_url = get_api_base_url()
+    api_base_url: str | None = None,
+) -> tuple[dict[str, Any] | None, str | None, int | None]:
+    """Claim and record a decision via the FastAPI backend.
+
+    Returns `(saved_event, error_message, status_code)`.
+    """
+    base = (api_base_url or get_api_base_url()).rstrip("/")
     try:
         response = requests.post(
-            f"{api_base_url}/api/events/{fix_id}/decision",
+            f"{base}/api/events/{fix_id}/decision",
             json={
                 "decision": decision,
                 "review_time_seconds": review_time_seconds,
@@ -143,7 +181,31 @@ def submit_decision(
             timeout=15,
         )
     except requests.RequestException as exc:
-        return None, f"Could not save decision to API ({api_base_url}): {exc}"
+        return None, f"Could not save decision to API ({base}): {exc}", None
+
+    if response.ok:
+        return response.json(), None, response.status_code
+
+    try:
+        detail = response.json().get("detail", response.text)
+    except ValueError:
+        detail = response.text
+    return None, f"Failed to save decision ({response.status_code}): {detail}", response.status_code
+
+
+def release_decision(
+    fix_id: str,
+    api_base_url: str | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Release a claimed decision back to pending if PR creation failed."""
+    base = (api_base_url or get_api_base_url()).rstrip("/")
+    try:
+        response = requests.post(
+            f"{base}/api/events/{fix_id}/decision/release",
+            timeout=15,
+        )
+    except requests.RequestException as exc:
+        return None, f"Could not release decision ({base}): {exc}"
 
     if response.ok:
         return response.json(), None
@@ -152,74 +214,169 @@ def submit_decision(
         detail = response.json().get("detail", response.text)
     except ValueError:
         detail = response.text
-    return None, f"Failed to save decision ({response.status_code}): {detail}"
+    return None, f"Failed to release decision ({response.status_code}): {detail}"
 
 
-def _open_pr_and_record_acceptance(
+def attach_pr_to_event(
+    fix_id: str,
+    *,
+    pr_url: str,
+    pr_status: str = "open",
+    api_base_url: str | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Attach the created PR URL and open status to an already-claimed event."""
+    base = (api_base_url or get_api_base_url()).rstrip("/")
+    try:
+        response = requests.patch(
+            f"{base}/api/events/{fix_id}/pr",
+            json={"pr_url": pr_url, "pr_status": pr_status},
+            timeout=15,
+        )
+    except requests.RequestException as exc:
+        return None, f"Could not attach PR URL to event ({base}): {exc}"
+
+    if response.ok:
+        return response.json(), None
+
+    try:
+        detail = response.json().get("detail", response.text)
+    except ValueError:
+        detail = response.text
+    return None, f"Failed to attach PR URL ({response.status_code}): {detail}"
+
+
+def format_validation_errors(errors: list[dict[str, Any]]) -> str:
+    lines = [f"- `{err.get('path', '<root>')}`: {err.get('message', 'Invalid value')}" for err in errors]
+    return "Cannot open PR — YAML failed validation:\n" + "\n".join(lines)
+
+
+def execute_accept_flow(
     *,
     fix_id: str | None,
     service_name: str,
+    proposed_yaml: str,
     yaml_to_commit: str,
+    schema_content: str,
     reasoning: str,
-    decision: str,
+    review_time_seconds: float | None,
+    github_configured: bool,
+    pr_creator: Any = create_github_pr,
+    api_base_url: str | None = None,
+) -> tuple[bool, str, dict[str, Any] | None, PRResult | None]:
+    """Validate candidate YAML, claim decision before opening PR, and release if PR fails."""
+    # 1. Always validate on the backend (syntax, schema, and placeholder) without calling AI.
+    validation, val_err = validate_yaml_via_api(
+        yaml_to_commit, schema_content, api_base_url=api_base_url
+    )
+    if val_err or validation is None:
+        return False, val_err or "Validation failed.", None, None
+
+    if not validation.get("valid", False):
+        return False, format_validation_errors(validation.get("errors", [])), None, None
+
+    # 2. Save 'accepted' if text was unchanged, otherwise 'edited_then_accepted'.
+    decision = determine_acceptance_decision(proposed_yaml, yaml_to_commit)
+
+    # 3. Claim the decision BEFORE opening a PR so double clicks cannot open two PRs.
+    saved_event: dict[str, Any] | None = None
+    if fix_id:
+        saved_event, claim_err, status_code = submit_decision(
+            fix_id,
+            decision=decision,
+            review_time_seconds=review_time_seconds,
+            api_base_url=api_base_url,
+        )
+        if claim_err:
+            if status_code == 409:
+                return False, "This fix already has a recorded decision.", None, None
+            return False, claim_err, None, None
+
+    # 4. Open PR (when configured). If it fails, release the claim so the user can retry.
+    pr_result: PRResult | None = None
+    if github_configured:
+        rel_path = f"microservices/{service_name}/values.yaml"
+        pr_result = pr_creator(
+            service_name=service_name,
+            file_path=rel_path,
+            yaml_content=yaml_to_commit,
+            reasoning=reasoning,
+        )
+        if not pr_result.success or not pr_result.pr_url:
+            if fix_id:
+                release_decision(fix_id, api_base_url=api_base_url)
+            return False, pr_result.error or "Failed to create Pull Request.", None, pr_result
+
+        if fix_id:
+            updated, attach_err = attach_pr_to_event(
+                fix_id,
+                pr_url=pr_result.pr_url,
+                pr_status="open",
+                api_base_url=api_base_url,
+            )
+            if updated is not None:
+                saved_event = updated
+            elif attach_err:
+                return (
+                    True,
+                    f"PR created ({pr_result.pr_url}), but failed to link PR in DB: {attach_err}",
+                    saved_event,
+                    pr_result,
+                )
+
+    if pr_result and pr_result.success and pr_result.pr_url:
+        return (
+            True,
+            f"Decision recorded (`{decision}`) and PR created on branch `{pr_result.branch_name}`.",
+            saved_event,
+            pr_result,
+        )
+
+    return True, f"Decision recorded (`{decision}`).", saved_event, None
+
+
+def _handle_accept_click(
+    *,
+    fix_id: str | None,
+    service_name: str,
+    proposed_yaml: str,
+    yaml_to_commit: str,
+    schema_content: str,
+    reasoning: str,
     review_time_seconds: float | None,
 ) -> None:
-    """Open a GitHub PR (when configured) and record the accepted decision via the backend."""
     github_configured = bool(
         os.getenv("GITHUB_TOKEN", "").strip() and os.getenv("GITHUB_REPO", "").strip()
     )
 
-    pr_result: PRResult | None = None
-    pr_url: str | None = None
-    pr_status: str | None = None
-
-    if github_configured:
-        with st.spinner("Creating branch and opening Pull Request..."):
-            rel_path = f"microservices/{service_name}/values.yaml"
-            pr_result = create_github_pr(
-                service_name=service_name,
-                file_path=rel_path,
-                yaml_content=yaml_to_commit,
-                reasoning=reasoning,
-            )
-            st.session_state["pr_result"] = pr_result
-
-        if not pr_result.success:
-            st.error(pr_result.error or "Failed to create Pull Request.")
-            return
-
-        pr_url = pr_result.pr_url
-        pr_status = "open"
-
-    if fix_id:
-        saved, err = submit_decision(
-            fix_id,
-            decision=decision,
+    with st.spinner("Validating YAML and recording decision..."):
+        ok, message, saved_event, pr_result = execute_accept_flow(
+            fix_id=fix_id,
+            service_name=service_name,
+            proposed_yaml=proposed_yaml,
+            yaml_to_commit=yaml_to_commit,
+            schema_content=schema_content,
+            reasoning=reasoning,
             review_time_seconds=review_time_seconds,
-            pr_url=pr_url,
-            pr_status=pr_status,
+            github_configured=github_configured,
         )
-        if err:
-            st.error(err)
-            return
-        st.session_state["decision_saved"] = saved
 
+    if not ok:
+        st.error(message)
+        return
+
+    st.session_state["decision_saved"] = saved_event or {
+        "fix_id": fix_id or "local",
+        "decision": determine_acceptance_decision(proposed_yaml, yaml_to_commit),
+        "pr_url": pr_result.pr_url if pr_result else None,
+    }
+    st.session_state["pr_result"] = pr_result
     st.session_state["edit_mode"] = False
     st.session_state["reject_mode"] = False
 
     if pr_result and pr_result.success and pr_result.pr_url:
-        st.success(
-            f"Decision recorded (`{decision}`) and PR created on branch `{pr_result.branch_name}`."
-        )
-        st.link_button("View PR", pr_result.pr_url)
-        sent, msg = send_webhook_notification(service_name, pr_result.pr_url, reasoning)
-        if not sent:
-            st.warning(msg)
-    else:
-        st.success(f"Decision recorded (`{decision}`).")
-        st.warning(
-            "GitHub PR skipped because GITHUB_TOKEN and GITHUB_REPO are not configured."
-        )
+        send_webhook_notification(service_name, pr_result.pr_url, reasoning)
+
+    st.rerun()
 
 
 def main() -> None:
@@ -326,24 +483,43 @@ def main() -> None:
     diff_html = generate_html_diff(yaml_input, fixed_yaml)
     components.html(diff_html, height=320, scrolling=True)
 
-    # Review decision buttons: Accept, Edit, Reject.
+    # Once a decision is recorded, hide the decision buttons so a fix cannot be decided twice.
     decision_saved = st.session_state.get("decision_saved")
     if decision_saved:
-        st.caption(
-            f"Recorded decision: `{decision_saved['decision']}` "
-            f"(fix `{decision_saved['fix_id'][:8]}`)"
+        saved_choice = decision_saved.get("decision", "decided")
+        saved_id = str(decision_saved.get("fix_id", ""))[:8]
+        st.success(f"Decision locked: `{saved_choice}` (fix `{saved_id}`).")
+        saved_pr_url = decision_saved.get("pr_url")
+        pr_result = st.session_state.get("pr_result")
+        pr_url = saved_pr_url or (pr_result.pr_url if pr_result else None)
+        if pr_url:
+            st.link_button("View PR", pr_url)
+        elif saved_choice in ("accepted", "edited_then_accepted"):
+            st.caption("GitHub PR skipped because GITHUB_TOKEN and GITHUB_REPO are not configured.")
+        return
+
+    has_placeholder = bool(ai_response.get("has_placeholder")) or contains_placeholder(fixed_yaml)
+    if has_placeholder:
+        st.warning(
+            f"This fix contains `{PLACEHOLDER_RELEASE_TAG}`. "
+            "Click **Edit** and replace it with a real container image tag before opening a PR."
         )
 
     btn_accept, btn_edit, btn_reject = st.columns(3)
     with btn_accept:
-        if st.button(f"Accept & Open PR ({selected_service})", type="primary"):
+        if st.button(
+            f"Accept & Open PR ({selected_service})",
+            type="primary",
+            disabled=has_placeholder,
+        ):
             review_secs = compute_review_time_seconds(st.session_state.get("fix_shown_at"))
-            _open_pr_and_record_acceptance(
+            _handle_accept_click(
                 fix_id=fix_id,
                 service_name=selected_service,
+                proposed_yaml=fixed_yaml,
                 yaml_to_commit=fixed_yaml,
+                schema_content=schema_input,
                 reasoning=reasoning,
-                decision="accepted",
                 review_time_seconds=review_secs,
             )
 
@@ -357,7 +533,7 @@ def main() -> None:
             st.session_state["reject_mode"] = not st.session_state.get("reject_mode", False)
             st.session_state["edit_mode"] = False
 
-    # Edit panel: adjust proposed YAML, preview updated diff, then accept + open PR.
+    # Edit panel: adjust proposed YAML, validate via backend, then claim + open PR.
     if st.session_state.get("edit_mode"):
         st.subheader("Edit Proposed YAML")
         edited_yaml = st.text_area(
@@ -372,12 +548,13 @@ def main() -> None:
 
         if st.button("Accept Edited Fix & Open PR", type="primary"):
             review_secs = compute_review_time_seconds(st.session_state.get("fix_shown_at"))
-            _open_pr_and_record_acceptance(
+            _handle_accept_click(
                 fix_id=fix_id,
                 service_name=selected_service,
+                proposed_yaml=fixed_yaml,
                 yaml_to_commit=edited_yaml,
+                schema_content=schema_input,
                 reasoning=reasoning,
-                decision="edited_then_accepted",
                 review_time_seconds=review_secs,
             )
 
@@ -388,20 +565,28 @@ def main() -> None:
         if st.button("Confirm Reject"):
             review_secs = compute_review_time_seconds(st.session_state.get("fix_shown_at"))
             if fix_id:
-                saved, err = submit_decision(
+                saved, err, status_code = submit_decision(
                     fix_id,
                     decision="rejected",
                     review_time_seconds=review_secs,
                     reject_reason=reason,
                 )
                 if err:
-                    st.error(err)
+                    if status_code == 409:
+                        st.error("This fix already has a recorded decision.")
+                    else:
+                        st.error(err)
                 else:
                     st.session_state["decision_saved"] = saved
                     st.session_state["reject_mode"] = False
-                    st.warning(f"Fix rejected (`{reason}`). No PR was opened.")
+                    st.rerun()
             else:
-                st.warning(f"Fix rejected (`{reason}`). No PR was opened.")
+                st.session_state["decision_saved"] = {
+                    "fix_id": "local",
+                    "decision": "rejected",
+                }
+                st.session_state["reject_mode"] = False
+                st.rerun()
 
 
 if __name__ == "__main__":

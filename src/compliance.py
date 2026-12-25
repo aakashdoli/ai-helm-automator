@@ -13,6 +13,7 @@ from jsonschema import Draft7Validator
 from jsonschema import exceptions as jsonschema_exceptions
 
 _MISSING_PROPERTY_RE = re.compile(r"^'([^']+)' is a required property$")
+PLACEHOLDER_RELEASE_TAG = "REPLACE_WITH_RELEASE_TAG"
 
 
 @dataclass(frozen=True)
@@ -184,3 +185,68 @@ def safe_merge(
 
     result = copy.deepcopy(current)
     return _merge_recursive(result, patch, failed_paths or set(), ())
+
+
+def contains_placeholder(
+    yaml_content: str,
+    placeholder: str = PLACEHOLDER_RELEASE_TAG,
+) -> bool:
+    """Return True if raw YAML text contains the unedited release tag placeholder."""
+    return placeholder in yaml_content
+
+
+def find_placeholders(
+    values: Any,
+    placeholder: str = PLACEHOLDER_RELEASE_TAG,
+    prefix: tuple[str, ...] = (),
+) -> list[ValidationIssue]:
+    """Recursively detect any unedited placeholder string values in parsed YAML."""
+    found: list[ValidationIssue] = []
+    if isinstance(values, dict):
+        for key, val in values.items():
+            found.extend(find_placeholders(val, placeholder, prefix + (str(key),)))
+    elif isinstance(values, list):
+        for idx, item in enumerate(values):
+            found.extend(find_placeholders(item, placeholder, prefix + (str(idx),)))
+    elif isinstance(values, str) and placeholder in values:
+        found.append(
+            ValidationIssue(
+                path=prefix,
+                validator="placeholder",
+                error_type="placeholder_value",
+                message=(
+                    f"Contains placeholder '{placeholder}'. "
+                    "Replace it with a real container image tag before opening a PR."
+                ),
+            )
+        )
+    return found
+
+
+def validate_candidate_yaml(yaml_content: str, schema_content: str) -> dict[str, Any]:
+    """Validate candidate/edited YAML for syntax, JSON Schema, and placeholders (no AI call)."""
+    schema = parse_schema(schema_content)
+
+    try:
+        values = parse_yaml(yaml_content)
+    except ValueError as exc:
+        syntax_issue = ValidationIssue(
+            path=(),
+            validator="yaml_syntax",
+            error_type="yaml_syntax",
+            message=str(exc),
+        )
+        return {
+            "valid": False,
+            "has_placeholder": contains_placeholder(yaml_content),
+            "errors": [syntax_issue.to_dict()],
+        }
+
+    schema_issues = validate_values(values, schema)
+    placeholder_issues = find_placeholders(values)
+    all_issues = schema_issues + placeholder_issues
+    return {
+        "valid": len(all_issues) == 0,
+        "has_placeholder": len(placeholder_issues) > 0,
+        "errors": [issue.to_dict() for issue in all_issues],
+    }

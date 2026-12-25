@@ -12,6 +12,7 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
+FAKE_AI_MODEL_NAME = "fake-ai"
 SUPPORTED_MODELS: tuple[str, ...] = (
     "gemini-3.5-flash-lite",
     "gemini-3.8-flash",
@@ -64,6 +65,8 @@ def get_supported_models() -> list[str]:
 class AIClient(Protocol):
     """Minimal interface so tests can swap in a fake AI client without a Gemini key."""
 
+    is_fake: bool
+
     def is_configured(self) -> bool: ...
 
     def generate_fix(self, prompt: str, model_name: str) -> AIGenerationResult: ...
@@ -86,6 +89,8 @@ def _is_transient_provider_error(exc: Exception) -> bool:
 
 class GeminiAIClient:
     """Lazy Gemini client that allows the app to start without GEMINI_API_KEY."""
+
+    is_fake: bool = False
 
     def __init__(
         self,
@@ -141,6 +146,8 @@ class GeminiAIClient:
 
 class DeterministicFakeAIClient:
     """Deterministic local AI client used only when USE_FAKE_AI=true (e.g., CI kind smoke tests)."""
+
+    is_fake: bool = True
 
     def is_configured(self) -> bool:
         return True

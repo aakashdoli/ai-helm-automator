@@ -17,6 +17,8 @@ import requests
 import streamlit as st
 from dotenv import load_dotenv
 
+from src.utils import fetch_github_pr_status
+
 load_dotenv()
 
 
@@ -65,6 +67,64 @@ def fetch_metrics(
         return response.json(), None
     except requests.RequestException as exc:
         return None, f"Could not load metrics from API ({base}): {exc}"
+
+
+def refresh_open_prs(
+    events: list[dict[str, Any]],
+    *,
+    api_base_url: str | None = None,
+    github_token: str | None = None,
+    github_client: Any = None,
+) -> dict[str, Any]:
+    """Read each open PR from GitHub and save merged/closed status via PATCH /api/events/{id}/pr."""
+    base = (api_base_url or get_api_base_url()).rstrip("/")
+    open_pr_events = [
+        e for e in events if e.get("pr_status") == "open" and e.get("pr_url")
+    ]
+
+    summary: dict[str, Any] = {
+        "checked": len(open_pr_events),
+        "updated": 0,
+        "merged": 0,
+        "closed": 0,
+        "still_open": 0,
+        "errors": [],
+    }
+
+    for event in open_pr_events:
+        fix_id = event["fix_id"]
+        pr_url = str(event["pr_url"])
+        status, err = fetch_github_pr_status(
+            pr_url,
+            github_token=github_token,
+            github_client=github_client,
+        )
+        if err or status is None:
+            summary["errors"].append(f"{fix_id[:8]}: {err or 'unknown error'}")
+            continue
+
+        if status == "open":
+            summary["still_open"] += 1
+            continue
+
+        try:
+            resp = requests.patch(
+                f"{base}/api/events/{fix_id}/pr",
+                json={"pr_status": status},
+                timeout=15,
+            )
+            resp.raise_for_status()
+        except requests.RequestException as exc:
+            summary["errors"].append(f"{fix_id[:8]}: API update failed ({exc})")
+            continue
+
+        summary["updated"] += 1
+        if status == "merged":
+            summary["merged"] += 1
+        elif status == "closed":
+            summary["closed"] += 1
+
+    return summary
 
 
 def format_duration_seconds(seconds: float) -> str:
@@ -308,6 +368,38 @@ def render_dashboard() -> None:
             st.dataframe(reject_df, use_container_width=True, hide_index=True)
     else:
         st.info(f"No rejected fixes in this view (0 of {metrics['decided']} decided).")
+
+    st.divider()
+
+    # PR Outcomes & Refresh PR Status
+    st.subheader(f"Pull Request Outcomes{data_tag}")
+    pr_counts = metrics.get("pr_status_counts", {})
+    p1, p2, p3 = st.columns(3)
+    with p1:
+        st.metric(f"Open PRs{data_tag}", str(pr_counts.get("open", 0)))
+    with p2:
+        st.metric(f"Merged PRs{data_tag}", str(pr_counts.get("merged", 0)))
+    with p3:
+        st.metric(f"Closed (Not Merged){data_tag}", str(pr_counts.get("closed", 0)))
+
+    if use_sample:
+        st.caption("Refresh PR status is disabled in SAMPLE DATA mode.")
+    else:
+        if st.button("Refresh PR status"):
+            with st.spinner("Checking open PRs on GitHub..."):
+                summary = refresh_open_prs(all_source_events)
+            if summary["checked"] == 0:
+                st.info("No open PRs to refresh.")
+            else:
+                st.success(
+                    f"Checked {summary['checked']} open PR(s): "
+                    f"{summary['merged']} merged, {summary['closed']} closed, "
+                    f"{summary['still_open']} still open."
+                )
+            for err in summary["errors"]:
+                st.warning(err)
+            if summary["updated"] > 0:
+                st.rerun()
 
 
 if __name__ == "__main__":

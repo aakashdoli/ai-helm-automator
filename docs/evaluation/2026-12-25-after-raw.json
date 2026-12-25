@@ -1,0 +1,20 @@
+{
+  "run_label": "2026-12-25 after prompt and transient-retry improvements",
+  "recorded_at_utc": "2026-12-25T07:48:40Z",
+  "model_name": "gemini-3.5-flash-lite",
+  "note": "Archived verbatim from the original inline evaluation run executed before scripts/evaluate.py was committed.",
+  "raw_output_lines": [
+    "analytics-worker       | OK retries=0 ms=5554 tok=1694 | tag=0.14.3 | lp={'path': '/healthz', 'port': 8080} | rp={'path': '/readyz', 'port': 8080} | req={'memory': '512Mi', 'cpu': '250m'} lim={'cpu': '500m', 'memory': '1Gi'} | sc={'runAsNonRoot': True, 'runAsUser': 1000}",
+    "auth-service           | OK retries=0 ms=8165 tok=1657 | tag=4.0.2 | lp={'path': '/healthz', 'port': 8443} | rp={'path': '/readyz', 'port': 8443} | req={'cpu': '100m', 'memory': '128Mi'} lim={'cpu': '500m', 'memory': '512Mi'} | sc={'runAsNonRoot': True, 'runAsUser': 1000}",
+    "billing-service        | COMPLIANT (ai_called=False)",
+    "cart-service           | OK retries=0 ms=2020 tok=1764 | tag=1.4.2 | lp={'path': '/healthz', 'port': 8080} | rp={'path': '/readyz', 'port': 8080} | req={'cpu': '100m', 'memory': '128Mi'} lim={'cpu': '500m', 'memory': '512Mi'} | sc={'runAsNonRoot': True, 'runAsUser': 1000}",
+    "catalog-service        | COMPLIANT (ai_called=False)",
+    "inventory-service      | OK retries=0 ms=4703 tok=1650 | tag=REPLACE_WITH_RELEASE_TAG | lp={'path': '/live', 'port': 8080} | rp={'path': '/ready', 'port': 8080} | req={'cpu': '100m', 'memory': '128Mi'} lim={'cpu': '300m', 'memory': '256Mi'} | sc={'runAsNonRoot': True, 'runAsUser': 1001}",
+    "notification-service   | OK retries=0 ms=1537 tok=1709 | tag=1.9.0 | lp={'path': '/healthz', 'port': 8080} | rp={'path': '/readyz', 'port': 8080} | req={'cpu': '100m', 'memory': '128Mi'} lim={'cpu': '500m', 'memory': '512Mi'} | sc={'runAsNonRoot': True, 'runAsUser': 1000}",
+    "order-service          | OK retries=0 ms=810 tok=1665 | tag=3.1.0 | lp={'path': '/health', 'port': 8080} | rp={'path': '/health', 'port': 8080} | req={'cpu': '200m', 'memory': '256Mi'} lim={'cpu': '500m', 'memory': '512Mi'} | sc={'runAsNonRoot': True, 'runAsUser': 1000}",
+    "payment-service        | OK retries=0 ms=1777 tok=1803 | tag=REPLACE_WITH_RELEASE_TAG | lp={'path': '/healthz', 'port': 8080} | rp={'path': '/readyz', 'port': 8080} | req={'cpu': '100m', 'memory': '128Mi'} lim={'cpu': '500m', 'memory': '512Mi'} | sc={'runAsNonRoot': True, 'runAsUser': 1000}",
+    "search-service         | OK retries=0 ms=1314 tok=1622 | tag=2.8.4 | lp={'path': '/_health', 'port': 9200} | rp={'path': '/_health', 'port': 9200} | req={'cpu': '250m', 'memory': '512Mi'} lim={'cpu': '1', 'memory': '512Mi'} | sc={'runAsNonRoot': True, 'runAsUser': 1000}",
+    "shipping-service       | OK retries=0 ms=4072 tok=1661 | tag=REPLACE_WITH_RELEASE_TAG | lp={'path': '/healthz', 'port': 8080} | rp={'path': '/readyz', 'port': 8080} | req={'cpu': '100m', 'memory': '128Mi'} lim={'cpu': '250m', 'memory': '256Mi'} | sc={'runAsNonRoot': True, 'runAsUser': 1000}",
+    "user-service           | OK retries=0 ms=1385 tok=1657 | tag=2.3.1 | lp={'path': '/healthz', 'port': 8000} | rp={'path': '/readyz', 'port': 8000} | req={'cpu': '150m', 'memory': '256Mi'} lim={'cpu': '300m', 'memory': '512Mi'} | sc={'runAsNonRoot': True, 'runAsUser': 1000}"
+  ]
+}

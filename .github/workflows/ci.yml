@@ -106,10 +106,15 @@ jobs:
           assert resp['status'] == 'fixed', f'Unexpected analyze response: {resp}'
           assert resp['compliant'] is True
           assert resp['ai_called'] is True
+          assert resp['model_name'] == 'fake-ai', f'Unexpected model_name: {resp}'
+          assert resp['source'] == 'test', f'Unexpected source: {resp}'
           assert resp['fix_id'] is not None
 
-          events = json.loads(urllib.request.urlopen('http://localhost:8000/api/events', timeout=10).read().decode())
-          assert any(e['fix_id'] == resp['fix_id'] for e in events), 'Recorded event missing from SQLite'
+          test_events = json.loads(urllib.request.urlopen('http://localhost:8000/api/events?source=test', timeout=10).read().decode())
+          assert any(e['fix_id'] == resp['fix_id'] and e['model_name'] == 'fake-ai' for e in test_events), 'Recorded test event missing from SQLite'
+
+          real_events = json.loads(urllib.request.urlopen('http://localhost:8000/api/events?source=real', timeout=10).read().decode())
+          assert all(e['fix_id'] != resp['fix_id'] for e in real_events), 'Fake AI event leaked into real events'
           print('CI kind smoke test passed:', resp['fix_id'])
           "
 
