@@ -8,6 +8,61 @@ AI Helm Automator validates Kubernetes `values.yaml` files against a shared JSON
 
 ---
 
+## How it works
+
+Platform teams often find Kubernetes services missing health probes, resource requests, non-root settings, or pinned image tags, and fixing those Helm configs by hand is repetitive and easy to get wrong.
+
+### 1. Pick a service to check
+Choose a microservice in the sidebar to see its current `values.yaml` side by side with the shared compliance schema (`data/schema.json`). Here `payment-service` uses the forbidden `latest` tag and is missing resource requests, probes, and a non-root security context.
+
+![Streamlit app with payment-service selected showing its values.yaml alongside the JSON Schema compliance policy](docs/screenshots/01-choose-service.png)
+
+### 2. Inspect the exact schema problems
+Before calling the AI, the backend validates the YAML with `jsonschema` and lists every failing rule. These deterministic error types are what get saved for analytics — the AI never guesses the error categories.
+
+![Expanded list of 5 jsonschema validation issues found in payment-service](docs/screenshots/02-problems-found.png)
+
+### 3. Review the AI fix and diff
+Gemini explains what it added and why, and the diff view highlights only new or fixed fields while leaving valid existing settings untouched. When replacing a forbidden `latest` tag, the AI inserts `REPLACE_WITH_RELEASE_TAG` instead of inventing a fake version.
+
+![AI reasoning summary and color-coded diff showing proposed additions and REPLACE_WITH_RELEASE_TAG](docs/screenshots/03-ai-fix.png)
+
+### 4. Unsafe placeholders are blocked from Accept
+Because `REPLACE_WITH_RELEASE_TAG` is still in the YAML, the **Accept & Open PR** button is disabled and a warning tells the reviewer to switch to **Edit** and enter a real container tag first.
+
+![Warning banner about REPLACE_WITH_RELEASE_TAG with the Accept and Open PR button disabled](docs/screenshots/04-accept-blocked.png)
+
+### 5. Edit the fix and verify the updated diff
+Clicking **Edit** opens the proposed YAML so the engineer can replace `REPLACE_WITH_RELEASE_TAG` with a real tag (`1.2.0`) and preview the updated diff. Before anything is saved, the backend re-validates the edited YAML for syntax, schema rules, and leftover placeholders without calling the AI again.
+
+![Edit Proposed YAML panel with tag updated to 1.2.0 and live updated diff preview](docs/screenshots/05-edit-fix.png)
+
+### 6. Save the decision (locked against double clicks)
+Once confirmed, the backend records the decision (`edited_then_accepted`) and hides the decision buttons so the same fix cannot be decided twice or open duplicate PRs. When GitHub is connected (`GITHUB_TOKEN` and `GITHUB_REPO`), accepting a fix also creates a unique branch and opens a pull request automatically — this was switched off while taking these screenshots.
+
+![Green Decision locked banner showing edited_then_accepted with Accept, Edit, and Reject buttons removed](docs/screenshots/06-decision-saved.png)
+
+### 7. Already-compliant services skip the AI
+When a service like `billing-service` already satisfies every rule in `data/schema.json`, the backend reports compliance immediately and skips calling Gemini altogether.
+
+![billing-service showing green compliance confirmation banner without calling Gemini](docs/screenshots/07-already-correct.png)
+
+### 8. Track AI value over time
+The **AI Value** page shows fixes proposed, acceptance rate (always with the fix count behind every percentage), median review time (excluding >30-minute outliers), and weekly trends, while keeping real and sample data strictly separated.
+
+![AI Value dashboard displaying SAMPLE DATA warning banner, four KPI cards, and Fixes per Week bar chart](docs/screenshots/08-ai-value-sample.png)
+
+*Sample data, not real results*
+
+### Weekly Slack summary
+Every Monday morning (`08:00 UTC`), a Kubernetes `CronJob` runs `src/weekly_report.py` to fetch the last 7 days from `/api/metrics` and post a short summary to Slack (or `No fixes this week.` when count is zero). Example test output from a fake-AI dry-run in `kind`:
+
+```text
+[TEST DATA] This week: 1 fix proposed, 0 decided yet (1 pending). Most common issue: image.
+```
+
+---
+
 ## Architecture
 
 ```mermaid
@@ -33,24 +88,7 @@ graph TD
 - `src/app.py` & `src/pages/1_AI_Value.py`: Streamlit review UI (Accept / Edit / Reject + diff viewer) and **AI Value** dashboard.
 - `src/weekly_report.py`: Weekly Slack summary CLI (`--dry-run` supported) run by the Kubernetes `CronJob`.
 - `charts/ai-helm-automator/`: Self-compliant Helm chart (validated by `data/schema.json`).
-- `scripts/`: `kind-up.sh`, `kind-down.sh`, `seed_sample.py`, and `evaluate.py`.
-
----
-
-## Screenshots & Sample Outputs
-
-### UI Screenshots
-*(Outdated screenshots removed. Fresh screenshots of the review diff view, AI Value dashboard, and live Slack message will be added after the user evaluation session.)*
-
-### Weekly Slack Summary (Test Output — Fake AI Dry-Run in `kind`)
-```text
-[TEST DATA] This week: 1 fix proposed, 0 decided yet (1 pending). Most common issue: image.
-```
-When decided real fixes exist in the trailing 7 days, `src/weekly_report.py` posts:
-```text
-This week: {proposed} fix/fixes proposed, {accepted} of {decided} decided were accepted ({rate}%). Most common issue: {top_error}. Lowest acceptance: {weak_error}.
-```
-With zero fixes in the week, it sends `No fixes this week.`
+- `scripts/`: `kind-up.sh`, `kind-down.sh`, `seed_sample.py`, `evaluate.py`, and `take_screenshots.py`.
 
 ---
 
