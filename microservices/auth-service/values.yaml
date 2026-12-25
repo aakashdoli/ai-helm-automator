@@ -1,0 +1,14 @@
+replicaCount: 2
+image:
+  repository: ghcr.io/acme/auth-service
+  tag: "4.0.2"
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: 8443
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+secrets:
+  jwtToken: example-jwt-signing-secret
+  apiKey: example-api-key-value

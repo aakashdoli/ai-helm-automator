@@ -1,0 +1,18 @@
+replicaCount: 3
+image:
+  repository: ghcr.io/acme/order-service
+  tag: "3.1.0"
+resources:
+  requests:
+    cpu: 200m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+livenessProbe:
+  httpGet:
+    path: /health
+    port: 8080
+securityContext:
+  runAsNonRoot: false
+  runAsUser: 0

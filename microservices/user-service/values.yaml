@@ -1,1 +1,20 @@
-replicaCount: 1
+replicaCount: 2
+image:
+  repository: ghcr.io/acme/user-service
+  tag: "2.3.1"
+resources:
+  requests:
+    cpu: 150m
+    memory: 256Mi
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: 8000
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: 8000
+database:
+  host: users-db.internal
+  user: app_user
+  password: fake-example-password-do-not-leak
