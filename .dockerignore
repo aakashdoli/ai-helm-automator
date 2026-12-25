@@ -1,0 +1,16 @@
+.git
+.gitignore
+.env
+.env.*
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.DS_Store
+scratch.py
+docs/
+tests/
+*.db
+*.sqlite3

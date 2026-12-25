@@ -1,9 +1,15 @@
-google-genai
-pyyaml
-python-dotenv
-streamlit
-PyGithub
-pydantic
-fastapi
-uvicorn
-requests
+# Runtime dependencies
+fastapi==0.168.4
+google-genai==3.12.0
+jsonschema==4.26.0
+pydantic==2.14.4
+PyGithub==2.11.0
+python-dotenv==1.2.4
+PyYAML==6.0.5
+requests==2.34.2
+streamlit==1.69.0
+uvicorn==0.58.0
+
+# Test dependencies
+httpx==0.29.0
+pytest==9.2.0
