@@ -1,4 +1,4 @@
-"""API tests using a fake AI client so tests run without a Gemini API key."""
+"""API tests using a fake AI client and temporary SQLite DB (no Gemini key required)."""
 
 from __future__ import annotations
 
@@ -7,9 +7,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from src.ai_client import AIFixResponse, GeminiAIClient
-from src.api import app, get_ai_client
+from src.ai_client import AIFixResponse, AIGenerationResult, GeminiAIClient
+from src.api import app, get_ai_client, get_event_store
 from src.compliance import parse_schema, parse_yaml, validate_values
+from src.events import EventStore
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_TEXT = (PROJECT_ROOT / "data" / "schema.json").read_text(encoding="utf-8")
@@ -24,27 +25,39 @@ USER_SERVICE_YAML = (PROJECT_ROOT / "microservices" / "user-service" / "values.y
 class FakeAIClient:
     """Deterministic fake AI client that records prompts and returns queued responses."""
 
-    def __init__(self, responses: list[AIFixResponse], configured: bool = True) -> None:
+    def __init__(
+        self,
+        responses: list[AIFixResponse | AIGenerationResult],
+        configured: bool = True,
+        default_token_count: int | None = 350,
+    ) -> None:
         self._responses = list(responses)
         self._configured = configured
+        self._default_token_count = default_token_count
         self.calls: list[tuple[str, str]] = []
 
     def is_configured(self) -> bool:
         return self._configured
 
-    def generate_fix(self, prompt: str, model_name: str) -> AIFixResponse:
+    def generate_fix(self, prompt: str, model_name: str) -> AIGenerationResult:
         self.calls.append((prompt, model_name))
         if not self._responses:
             raise AssertionError("FakeAIClient ran out of queued responses.")
-        return self._responses.pop(0)
+        item = self._responses.pop(0)
+        if isinstance(item, AIGenerationResult):
+            return item
+        return AIGenerationResult(fix=item, token_count=self._default_token_count)
 
 
 @pytest.fixture(autouse=True)
-def clear_overrides_and_env(monkeypatch: pytest.MonkeyPatch):
+def isolated_env_and_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("MANUAL_FIX_TIME_SECONDS", raising=False)
+    store = EventStore(tmp_path / "test_events.db")
     app.dependency_overrides.clear()
-    yield
+    app.dependency_overrides[get_event_store] = lambda: store
+    yield store
     app.dependency_overrides.clear()
 
 
@@ -62,17 +75,23 @@ def test_healthz_and_readyz_without_gemini_key(monkeypatch: pytest.MonkeyPatch) 
         "status": "ready",
         "ai_configured": False,
         "default_model": "gemini-3.8-flash",
+        "db_ready": True,
     }
 
 
-def test_already_compliant_skips_ai_call() -> None:
+def test_already_compliant_skips_ai_call_and_does_not_record_fix(isolated_env_and_db: EventStore) -> None:
     fake_ai = FakeAIClient(responses=[])
     app.dependency_overrides[get_ai_client] = lambda: fake_ai
     client = TestClient(app)
 
     response = client.post(
         "/api/analyze",
-        json={"yaml_content": COMPLIANT_YAML, "schema_content": SCHEMA_TEXT},
+        json={
+            "yaml_content": COMPLIANT_YAML,
+            "schema_content": SCHEMA_TEXT,
+            "service_name": "billing-service",
+            "team_name": "payments",
+        },
     )
 
     assert response.status_code == 200
@@ -80,23 +99,22 @@ def test_already_compliant_skips_ai_call() -> None:
     assert body["status"] == "already_compliant"
     assert body["compliant"] is True
     assert body["ai_called"] is False
+    assert body["fix_id"] is None
     assert body["patch"] == {}
     assert len(fake_ai.calls) == 0
+    assert isolated_env_and_db.list_events(source="real") == []
 
 
 def test_missing_gemini_key_returns_clear_503_only_when_ai_needed() -> None:
-    # Real client with no GEMINI_API_KEY in environment.
     app.dependency_overrides[get_ai_client] = lambda: GeminiAIClient(api_key="")
     client = TestClient(app)
 
-    # Compliant file still succeeds without a key.
     ok_resp = client.post(
         "/api/analyze",
         json={"yaml_content": COMPLIANT_YAML, "schema_content": SCHEMA_TEXT},
     )
     assert ok_resp.status_code == 200
 
-    # Non-compliant file fails clearly with 503.
     err_resp = client.post(
         "/api/analyze",
         json={"yaml_content": USER_SERVICE_YAML, "schema_content": SCHEMA_TEXT},
@@ -105,22 +123,21 @@ def test_missing_gemini_key_returns_clear_503_only_when_ai_needed() -> None:
     assert "GEMINI_API_KEY" in err_resp.json()["detail"]
 
 
-def test_analyze_valid_patch_masks_secrets_and_restores_them() -> None:
+def test_analyze_valid_patch_masks_secrets_restores_them_and_logs_event(
+    isolated_env_and_db: EventStore,
+) -> None:
     fake_ai = FakeAIClient(
         responses=[
-            AIFixResponse(
-                patch={
-                    "resources": {
-                        "limits": {"cpu": "400m", "memory": "512Mi"},
+            AIGenerationResult(
+                fix=AIFixResponse(
+                    patch={
+                        "resources": {"limits": {"cpu": "400m", "memory": "512Mi"}},
+                        "securityContext": {"runAsNonRoot": True, "runAsUser": 1000},
+                        "replicaCount": 99,
                     },
-                    "securityContext": {
-                        "runAsNonRoot": True,
-                        "runAsUser": 1000,
-                    },
-                    # AI attempts to alter an existing valid field; safe_merge must block it.
-                    "replicaCount": 99,
-                },
-                reasoning="Added missing resource limits and non-root security context.",
+                    reasoning="Added missing resource limits and non-root security context.",
+                ),
+                token_count=412,
             )
         ]
     )
@@ -133,6 +150,8 @@ def test_analyze_valid_patch_masks_secrets_and_restores_them() -> None:
             "yaml_content": USER_SERVICE_YAML,
             "schema_content": SCHEMA_TEXT,
             "model_name": "gemini-3.5-flash-lite",
+            "service_name": "user-service",
+            "team_name": "identity",
         },
     )
 
@@ -144,6 +163,8 @@ def test_analyze_valid_patch_masks_secrets_and_restores_them() -> None:
     assert body["retries"] == 0
     assert body["secrets_masked"] == 1
     assert body["errors_after"] == []
+    assert body["token_count"] == 412
+    assert body["fix_id"] is not None
 
     # Secret was masked before reaching the AI.
     assert len(fake_ai.calls) == 1
@@ -152,28 +173,45 @@ def test_analyze_valid_patch_masks_secrets_and_restores_them() -> None:
     assert "fake-example-password-do-not-leak" not in sent_prompt
     assert "__REDACTED_SECRET_1__" in sent_prompt
 
-    # Secret is restored in final YAML, existing replicaCount is preserved, and schema passes.
+    # Secret restored in returned YAML, existing replicaCount preserved, schema passes.
     fixed_dict = parse_yaml(body["fixed_yaml"])
     assert fixed_dict["database"]["password"] == "fake-example-password-do-not-leak"
     assert fixed_dict["replicaCount"] == 2
     assert validate_values(fixed_dict, parse_schema(SCHEMA_TEXT)) == []
 
+    # Saved event in SQLite has deterministic jsonschema error types and NO secrets/YAML.
+    saved = isolated_env_and_db.get_event(body["fix_id"])
+    assert saved is not None
+    assert saved["service_name"] == "user-service"
+    assert saved["team_name"] == "identity"
+    assert saved["model_name"] == "gemini-3.5-flash-lite"
+    assert saved["error_types"] == ["resources_limits", "security_context"]
+    assert saved["token_count"] == 412
+    assert saved["passed_schema"] is True
+    assert saved["decision"] == "pending"
+    assert saved["source"] == "real"
+    assert "fake-example-password-do-not-leak" not in str(saved)
 
-def test_analyze_retries_once_when_first_patch_still_invalid() -> None:
+
+def test_analyze_retries_once_and_sums_tokens(isolated_env_and_db: EventStore) -> None:
     fake_ai = FakeAIClient(
         responses=[
-            # 1st try: forgets securityContext.
-            AIFixResponse(
-                patch={"resources": {"limits": {"cpu": "400m", "memory": "512Mi"}}},
-                reasoning="Added limits only.",
+            AIGenerationResult(
+                fix=AIFixResponse(
+                    patch={"resources": {"limits": {"cpu": "400m", "memory": "512Mi"}}},
+                    reasoning="Added limits only.",
+                ),
+                token_count=200,
             ),
-            # 2nd try (retry): includes both limits and securityContext.
-            AIFixResponse(
-                patch={
-                    "resources": {"limits": {"cpu": "400m", "memory": "512Mi"}},
-                    "securityContext": {"runAsNonRoot": True, "runAsUser": 1000},
-                },
-                reasoning="Added limits and non-root security context.",
+            AIGenerationResult(
+                fix=AIFixResponse(
+                    patch={
+                        "resources": {"limits": {"cpu": "400m", "memory": "512Mi"}},
+                        "securityContext": {"runAsNonRoot": True, "runAsUser": 1000},
+                    },
+                    reasoning="Added limits and non-root security context.",
+                ),
+                token_count=250,
             ),
         ]
     )
@@ -182,38 +220,178 @@ def test_analyze_retries_once_when_first_patch_still_invalid() -> None:
 
     response = client.post(
         "/api/analyze",
-        json={"yaml_content": USER_SERVICE_YAML, "schema_content": SCHEMA_TEXT},
+        json={
+            "yaml_content": USER_SERVICE_YAML,
+            "schema_content": SCHEMA_TEXT,
+            "service_name": "user-service",
+        },
     )
 
     assert response.status_code == 200
     body = response.json()
     assert body["retries"] == 1
+    assert body["token_count"] == 450
     assert len(fake_ai.calls) == 2
-    # Retry prompt includes the previous validation failure.
     retry_prompt = fake_ai.calls[1][0]
     assert "PREVIOUS ATTEMPT FAILED SCHEMA VALIDATION" in retry_prompt
     assert "securityContext" in retry_prompt
 
+    saved = isolated_env_and_db.get_event(body["fix_id"])
+    assert saved is not None
+    assert saved["token_count"] == 450
+    assert saved["passed_schema"] is True
 
-def test_analyze_returns_422_when_patch_still_invalid_after_retry() -> None:
+
+def test_analyze_returns_422_and_logs_failed_schema_event(
+    isolated_env_and_db: EventStore,
+) -> None:
     bad_response = AIFixResponse(
         patch={"resources": {"limits": {"cpu": "400m"}}},
         reasoning="Incomplete fix.",
     )
-    fake_ai = FakeAIClient(responses=[bad_response, bad_response])
+    fake_ai = FakeAIClient(responses=[bad_response, bad_response], default_token_count=120)
     app.dependency_overrides[get_ai_client] = lambda: fake_ai
     client = TestClient(app)
 
     response = client.post(
         "/api/analyze",
-        json={"yaml_content": USER_SERVICE_YAML, "schema_content": SCHEMA_TEXT},
+        json={
+            "yaml_content": USER_SERVICE_YAML,
+            "schema_content": SCHEMA_TEXT,
+            "service_name": "user-service",
+        },
     )
 
     assert response.status_code == 422
     detail = response.json()["detail"]
     assert "failed schema validation" in detail["message"].lower()
     assert len(detail["errors_after"]) > 0
-    assert len(fake_ai.calls) == 2
+    assert detail["fix_id"] is not None
+
+    saved = isolated_env_and_db.get_event(detail["fix_id"])
+    assert saved is not None
+    assert saved["passed_schema"] is False
+    assert saved["token_count"] == 240
+
+
+def test_decision_pr_status_and_metrics_endpoints(
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_env_and_db: EventStore,
+) -> None:
+    client = TestClient(app)
+
+    # Empty metrics work cleanly.
+    empty_metrics = client.get("/api/metrics")
+    assert empty_metrics.status_code == 200
+    assert empty_metrics.json()["proposed"] == 0
+    assert empty_metrics.json()["acceptance_rate"] is None
+    assert empty_metrics.json()["estimated_time_saved_status"] == "not measured yet"
+
+    # Seed 3 real events via the store and decide each via API endpoints.
+    e_accept = isolated_env_and_db.record_fix(
+        service_name="payment-service",
+        team_name="payments",
+        model_name="gemini-3.5-flash-lite",
+        error_types=["image_tag"],
+        response_time_ms=300,
+        token_count=200,
+        passed_schema=True,
+    )
+    e_edit = isolated_env_and_db.record_fix(
+        service_name="order-service",
+        team_name="payments",
+        model_name="gemini-3.5-flash-lite",
+        error_types=["security_context"],
+        response_time_ms=320,
+        token_count=210,
+        passed_schema=True,
+    )
+    e_reject = isolated_env_and_db.record_fix(
+        service_name="cart-service",
+        team_name="checkout",
+        model_name="gemini-3.8-flash",
+        error_types=["liveness_probe"],
+        response_time_ms=280,
+        token_count=190,
+        passed_schema=True,
+    )
+
+    r1 = client.post(
+        f"/api/events/{e_accept['fix_id']}/decision",
+        json={
+            "decision": "accepted",
+            "review_time_seconds": 30.0,
+            "pr_url": "https://github.com/acme/repo/pull/10",
+            "pr_status": "open",
+        },
+    )
+    assert r1.status_code == 200
+    assert r1.json()["decision"] == "accepted"
+
+    r2 = client.post(
+        f"/api/events/{e_edit['fix_id']}/decision",
+        json={
+            "decision": "edited_then_accepted",
+            "review_time_seconds": 60.0,
+            "pr_url": "https://github.com/acme/repo/pull/11",
+            "pr_status": "open",
+        },
+    )
+    assert r2.status_code == 200
+    assert r2.json()["decision"] == "edited_then_accepted"
+
+    # Rejected without reason fails with 400.
+    bad_reject = client.post(
+        f"/api/events/{e_reject['fix_id']}/decision",
+        json={"decision": "rejected", "review_time_seconds": 25.0},
+    )
+    assert bad_reject.status_code == 400
+
+    r3 = client.post(
+        f"/api/events/{e_reject['fix_id']}/decision",
+        json={
+            "decision": "rejected",
+            "reject_reason": "not needed",
+            "review_time_seconds": 25.0,
+        },
+    )
+    assert r3.status_code == 200
+    assert r3.json()["reject_reason"] == "not needed"
+
+    # Unknown fix returns 404.
+    assert (
+        client.post(
+            "/api/events/does-not-exist/decision",
+            json={"decision": "accepted", "review_time_seconds": 10.0},
+        ).status_code
+        == 404
+    )
+
+    # Update PR status to merged.
+    pr_resp = client.patch(
+        f"/api/events/{e_accept['fix_id']}/pr",
+        json={"pr_status": "merged"},
+    )
+    assert pr_resp.status_code == 200
+    assert pr_resp.json()["pr_status"] == "merged"
+
+    # Metrics with MANUAL_FIX_TIME_SECONDS configured.
+    monkeypatch.setenv("MANUAL_FIX_TIME_SECONDS", "240")
+    metrics_resp = client.get("/api/metrics", params={"source": "real"})
+    assert metrics_resp.status_code == 200
+    m = metrics_resp.json()
+    assert m["decided"] == 3
+    assert m["accepted_total"] == 2
+    assert m["acceptance_rate_pct"] == 66.7
+    assert m["median_review_time_seconds"] == 30.0
+    assert m["estimated_time_saved_status"] == "measured"
+    assert m["estimated_time_saved_per_fix_seconds"] == 210.0
+    assert m["estimated_total_time_saved_seconds"] == 420.0
+
+    # Team filter works.
+    team_events = client.get("/api/events", params={"source": "real", "team_name": "payments"})
+    assert team_events.status_code == 200
+    assert len(team_events.json()) == 2
 
 
 def test_analyze_returns_400_on_bad_yaml_or_schema() -> None:

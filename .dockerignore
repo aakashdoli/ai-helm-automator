@@ -12,5 +12,8 @@ __pycache__/
 scratch.py
 docs/
 tests/
+state/
 *.db
+*.db-wal
+*.db-shm
 *.sqlite3

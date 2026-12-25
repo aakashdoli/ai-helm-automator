@@ -175,7 +175,7 @@ def sync_review_state(
     yaml_content: str,
     schema_content: str,
 ) -> bool:
-    """Clear any cached AI fix if the selected service, YAML, or schema changed.
+    """Clear any cached AI fix and review UI state if service, YAML, or schema changed.
 
     Returns True if state was cleared, False if context was unchanged.
     """
@@ -187,9 +187,17 @@ def sync_review_state(
         state["ai_response"] = None
         state["fixed_yaml"] = None
         state["pr_result"] = None
+        state["fix_shown_at"] = None
+        state["edit_mode"] = False
+        state["reject_mode"] = False
+        state["decision_saved"] = None
         return True
 
     state.setdefault("ai_response", None)
     state.setdefault("fixed_yaml", None)
     state.setdefault("pr_result", None)
+    state.setdefault("fix_shown_at", None)
+    state.setdefault("edit_mode", False)
+    state.setdefault("reject_mode", False)
+    state.setdefault("decision_saved", None)
     return False
