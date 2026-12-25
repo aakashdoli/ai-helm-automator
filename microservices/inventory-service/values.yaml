@@ -1,0 +1,22 @@
+replicaCount: 0
+image:
+  repository: ghcr.io/acme/inventory-service
+  tag: LATEST
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 300m
+    memory: 256Mi
+livenessProbe:
+  httpGet:
+    path: /live
+    port: 8080
+readinessProbe:
+  httpGet:
+    path: /ready
+    port: 8080
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1001

@@ -1,34 +1,110 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Kubernetes Helm Values Compliance Policy",
   "type": "object",
   "required": [
     "replicaCount",
-    "resources"
+    "image",
+    "resources",
+    "livenessProbe",
+    "readinessProbe",
+    "securityContext"
   ],
   "properties": {
     "replicaCount": {
       "type": "integer",
-      "description": "Number of server copies"
+      "minimum": 1,
+      "description": "Minimum number of running pod replicas."
     },
     "image": {
       "type": "object",
+      "required": ["repository", "tag"],
       "properties": {
-        "repository": { "type": "string" },
-        "tag": { "type": "string" }
+        "repository": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Container image repository."
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 1,
+          "not": {
+            "pattern": "^[Ll][Aa][Tt][Ee][Ss][Tt]$"
+          },
+          "description": "Pinned container image tag (must not be 'latest')."
+        }
       }
     },
     "resources": {
       "type": "object",
-      "description": "CPU and Memory limits (New Feature!)",
-      "required": ["limits"],
+      "description": "CPU and memory requests and limits.",
+      "required": ["requests", "limits"],
       "properties": {
+        "requests": {
+          "type": "object",
+          "required": ["cpu", "memory"],
+          "properties": {
+            "cpu": { "type": "string", "minLength": 1 },
+            "memory": { "type": "string", "minLength": 1 }
+          }
+        },
         "limits": {
           "type": "object",
+          "required": ["cpu", "memory"],
           "properties": {
-            "cpu": { "type": "string" },
-            "memory": { "type": "string" }
-          },
-          "required": ["cpu", "memory"]
+            "cpu": { "type": "string", "minLength": 1 },
+            "memory": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "livenessProbe": {
+      "type": "object",
+      "description": "HTTP liveness probe configuration.",
+      "required": ["httpGet"],
+      "properties": {
+        "httpGet": {
+          "type": "object",
+          "required": ["path", "port"],
+          "properties": {
+            "path": { "type": "string", "minLength": 1, "pattern": "^/" },
+            "port": { "type": ["integer", "string"] }
+          }
+        },
+        "initialDelaySeconds": { "type": "integer", "minimum": 0 },
+        "periodSeconds": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "readinessProbe": {
+      "type": "object",
+      "description": "HTTP readiness probe configuration.",
+      "required": ["httpGet"],
+      "properties": {
+        "httpGet": {
+          "type": "object",
+          "required": ["path", "port"],
+          "properties": {
+            "path": { "type": "string", "minLength": 1, "pattern": "^/" },
+            "port": { "type": ["integer", "string"] }
+          }
+        },
+        "initialDelaySeconds": { "type": "integer", "minimum": 0 },
+        "periodSeconds": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "securityContext": {
+      "type": "object",
+      "description": "Container security context enforcing non-root execution.",
+      "required": ["runAsNonRoot", "runAsUser"],
+      "properties": {
+        "runAsNonRoot": {
+          "const": true,
+          "description": "Container must run as a non-root user."
+        },
+        "runAsUser": {
+          "type": "integer",
+          "minimum": 1000,
+          "description": "Non-root user ID (>= 1000)."
         }
       }
     }

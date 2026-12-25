@@ -1,1 +1,4 @@
 replicaCount: 1
+image:
+  repository: ghcr.io/acme/cart-service
+  tag: "1.4.2"

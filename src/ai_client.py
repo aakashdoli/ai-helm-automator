@@ -1,0 +1,98 @@
+"""AI client abstraction for generating Helm compliance patches."""
+
+from __future__ import annotations
+
+import os
+from typing import Any, Protocol
+
+from google import genai
+from google.genai import types
+from pydantic import BaseModel, Field
+
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+SUPPORTED_MODELS: tuple[str, ...] = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+)
+
+
+class AIFixResponse(BaseModel):
+    """Structured response expected from the AI model."""
+
+    patch: dict[str, Any] = Field(
+        description=(
+            "A dictionary containing ONLY the missing fields or fixes for fields "
+            "that failed schema validation. Do not modify valid existing fields."
+        )
+    )
+    reasoning: str = Field(description="Short explanation of the compliance fixes made.")
+
+
+class AIConfigurationError(RuntimeError):
+    """Raised when the AI provider is not configured (e.g. missing API key)."""
+
+
+class AIResponseError(RuntimeError):
+    """Raised when the AI provider returns an invalid or unusable response."""
+
+
+def get_default_model() -> str:
+    """Read the default Gemini model name from GEMINI_MODEL, falling back to a supported model."""
+    return os.getenv("GEMINI_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
+
+
+def get_supported_models() -> list[str]:
+    """Return supported model names, putting the configured default first."""
+    default = get_default_model()
+    models = [default]
+    for model in SUPPORTED_MODELS:
+        if model not in models:
+            models.append(model)
+    return models
+
+
+class AIClient(Protocol):
+    """Minimal interface so tests can swap in a fake AI client without a Gemini key."""
+
+    def is_configured(self) -> bool: ...
+
+    def generate_fix(self, prompt: str, model_name: str) -> AIFixResponse: ...
+
+
+class GeminiAIClient:
+    """Lazy Gemini client that allows the app to start without GEMINI_API_KEY."""
+
+    def __init__(self, api_key: str | None = None) -> None:
+        self._explicit_api_key = api_key
+
+    def _resolve_api_key(self) -> str:
+        if self._explicit_api_key is not None:
+            return self._explicit_api_key.strip()
+        return os.getenv("GEMINI_API_KEY", "").strip()
+
+    def is_configured(self) -> bool:
+        return bool(self._resolve_api_key())
+
+    def generate_fix(self, prompt: str, model_name: str) -> AIFixResponse:
+        api_key = self._resolve_api_key()
+        if not api_key:
+            raise AIConfigurationError(
+                "GEMINI_API_KEY is not set. Configure GEMINI_API_KEY in your environment to run AI fixes."
+            )
+
+        client = genai.Client(api_key=api_key)
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                ),
+            )
+            if not response.text:
+                raise AIResponseError("AI model returned an empty response.")
+            return AIFixResponse.model_validate_json(response.text)
+        except AIConfigurationError:
+            raise
+        except Exception as exc:
+            raise AIResponseError(f"AI generation failed: {exc}") from exc

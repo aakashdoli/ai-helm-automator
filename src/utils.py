@@ -1,43 +1,195 @@
-import difflib
-import os
-import requests
-import streamlit as st
+"""Shared utilities for HTML diffing, GitHub PR creation, webhooks, and UI state."""
 
-def generate_html_diff(old_yaml, new_yaml):
-    """Generates an HTML Git-style diff for Streamlit."""
+from __future__ import annotations
+
+import difflib
+import html
+import os
+import re
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, MutableMapping
+
+import requests
+from github import Github, GithubException, UnknownObjectException
+
+
+@dataclass(frozen=True)
+class PRResult:
+    """Structured result of creating a GitHub pull request."""
+
+    success: bool
+    pr_url: str | None = None
+    branch_name: str | None = None
+    error: str | None = None
+
+
+def generate_html_diff(old_yaml: str, new_yaml: str) -> str:
+    """Generate an HTML-escaped Git-style diff view."""
     old_lines = old_yaml.splitlines()
     new_lines = new_yaml.splitlines()
-    
+
     diff = difflib.ndiff(old_lines, new_lines)
-    
-    html = "<div style='font-family: monospace; background-color: #1e1e1e; padding: 10px; border-radius: 5px; color: #d4d4d4;'>"
+
+    parts = [
+        "<div style='font-family: monospace; background-color: #1e1e1e; "
+        "padding: 10px; border-radius: 5px; color: #d4d4d4; white-space: pre-wrap;'>"
+    ]
     for line in diff:
-        if line.startswith('+ '):
-            html += f"<div style='color: #4CAF50; background-color: rgba(76, 175, 80, 0.1);'>+ {line[2:]}</div>"
-        elif line.startswith('- '):
-            html += f"<div style='color: #F44336; background-color: rgba(244, 67, 54, 0.1);'>- {line[2:]}</div>"
-        elif line.startswith('? '):
-            continue # Skip the indicator lines
+        if line.startswith("? "):
+            continue
+        escaped = html.escape(line[2:])
+        if line.startswith("+ "):
+            parts.append(
+                "<div style='color: #4CAF50; background-color: rgba(76, 175, 80, 0.1);'>"
+                f"+ {escaped}</div>"
+            )
+        elif line.startswith("- "):
+            parts.append(
+                "<div style='color: #F44336; background-color: rgba(244, 67, 54, 0.1);'>"
+                f"- {escaped}</div>"
+            )
         else:
-            html += f"<div>  {line[2:]}</div>"
-    html += "</div>"
-    
-    return html
+            parts.append(f"<div>  {escaped}</div>")
 
-def send_webhook_notification(service_name, pr_url, reasoning):
-    """Sends a notification to Slack/Discord via Webhook."""
-    webhook_url = os.getenv("WEBHOOK_URL")
-    if not webhook_url:
-        st.warning("Webhook URL not found in .env (WEBHOOK_URL). Skipping notification.")
-        return
+    parts.append("</div>")
+    return "".join(parts)
 
-    payload = {
-        "content": f"🚀 **AI Automator Alert** \n New compliance PR created for {service_name}! \n **Reason:** {reasoning} \n 🔗 View PR: {pr_url}",
-        "text": f"🚀 **AI Automator Alert** \n New compliance PR created for {service_name}! \n **Reason:** {reasoning} \n 🔗 View PR: {pr_url}"
-    }
+
+def make_unique_branch_name(service_name: str) -> str:
+    """Build a unique, git-safe branch name for a compliance fix."""
+    safe_service = re.sub(r"[^a-zA-Z0-9._-]+", "-", service_name.strip()).strip("-") or "service"
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    suffix = uuid.uuid4().hex[:6]
+    return f"fix/{safe_service}-{timestamp}-{suffix}"
+
+
+def create_github_pr(
+    service_name: str,
+    file_path: str,
+    yaml_content: str,
+    reasoning: str,
+    github_token: str | None = None,
+    repo_name: str | None = None,
+    github_client: Any = None,
+) -> PRResult:
+    """Create a unique branch, commit the updated values.yaml, and open a GitHub PR."""
+    token = (github_token if github_token is not None else os.getenv("GITHUB_TOKEN", "")).strip()
+    repo_full_name = (repo_name if repo_name is not None else os.getenv("GITHUB_REPO", "")).strip()
+
+    if github_client is None and (not token or not repo_full_name):
+        return PRResult(
+            success=False,
+            error="GitHub configuration missing. Set GITHUB_TOKEN and GITHUB_REPO in your environment.",
+        )
+
+    target_branch = make_unique_branch_name(service_name)
 
     try:
-        response = requests.post(webhook_url, json=payload, timeout=5)
+        client = github_client if github_client is not None else Github(token)
+        repo = client.get_repo(repo_full_name)
+        source_branch = repo.default_branch
+
+        # 1. Create a unique branch from default branch HEAD.
+        source_ref = repo.get_branch(source_branch)
+        repo.create_git_ref(ref=f"refs/heads/{target_branch}", sha=source_ref.commit.sha)
+
+        # 2. Update existing file or create it only if GitHub reports 404.
+        try:
+            contents = repo.get_contents(file_path, ref=target_branch)
+            repo.update_file(
+                file_path,
+                f"Fix {service_name} Helm compliance",
+                yaml_content,
+                contents.sha,
+                branch=target_branch,
+            )
+        except UnknownObjectException:
+            repo.create_file(
+                file_path,
+                f"Add {service_name} Helm values",
+                yaml_content,
+                branch=target_branch,
+            )
+
+        # 3. Open the Pull Request.
+        pr_body = (
+            "### AI Helm Compliance Fix\n"
+            f"**Service:** `{service_name}`\n"
+            f"**Reasoning:** {reasoning}\n\n"
+            "*Generated by AI Helm Automator*"
+        )
+        pr = repo.create_pull(
+            title=f"Fix: {service_name} Helm compliance",
+            body=pr_body,
+            head=target_branch,
+            base=source_branch,
+        )
+        return PRResult(success=True, pr_url=pr.html_url, branch_name=target_branch)
+
+    except GithubException as exc:
+        detail = exc.data.get("message") if isinstance(exc.data, dict) else str(exc)
+        return PRResult(
+            success=False,
+            branch_name=target_branch,
+            error=f"GitHub API error ({exc.status}): {detail}",
+        )
+    except Exception as exc:
+        return PRResult(
+            success=False,
+            branch_name=target_branch,
+            error=f"Failed to create GitHub PR: {exc}",
+        )
+
+
+def send_webhook_notification(
+    service_name: str,
+    pr_url: str,
+    reasoning: str,
+    webhook_url: str | None = None,
+) -> tuple[bool, str]:
+    """Send a notification to Slack/Discord via webhook. Returns `(sent, message)`."""
+    url = (webhook_url if webhook_url is not None else os.getenv("WEBHOOK_URL", "")).strip()
+    if not url:
+        return False, "WEBHOOK_URL not configured; skipped notification."
+
+    text = (
+        f"AI Helm Automator: new compliance PR created for `{service_name}`.\n"
+        f"Reason: {reasoning}\n"
+        f"PR: {pr_url}"
+    )
+    payload = {"content": text, "text": text}
+
+    try:
+        response = requests.post(url, json=payload, timeout=5)
         response.raise_for_status()
-    except Exception as e:
-        st.warning(f"Failed to send webhook notification: {str(e)}")
+        return True, "Webhook notification sent."
+    except requests.RequestException as exc:
+        return False, f"Failed to send webhook notification: {exc}"
+
+
+def sync_review_state(
+    state: MutableMapping[str, Any],
+    service_name: str,
+    yaml_content: str,
+    schema_content: str,
+) -> bool:
+    """Clear any cached AI fix if the selected service, YAML, or schema changed.
+
+    Returns True if state was cleared, False if context was unchanged.
+    """
+    context_key = (service_name, yaml_content, schema_content)
+    previous_key = state.get("review_context_key")
+
+    if previous_key != context_key:
+        state["review_context_key"] = context_key
+        state["ai_response"] = None
+        state["fixed_yaml"] = None
+        state["pr_result"] = None
+        return True
+
+    state.setdefault("ai_response", None)
+    state.setdefault("fixed_yaml", None)
+    state.setdefault("pr_result", None)
+    return False

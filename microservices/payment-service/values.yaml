@@ -1,1 +1,10 @@
-replicaCount: 1
+replicaCount: 2
+image:
+  repository: ghcr.io/acme/payment-service
+  tag: latest
+resources:
+  limits:
+    cpu: 500m
+    memory: 512Mi
+service:
+  port: 8080
