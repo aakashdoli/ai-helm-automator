@@ -12,6 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from src.ai_client import (
+    FAKE_AI_MODEL_NAME,
     AIClient,
     AIConfigurationError,
     AIFixResponse,
@@ -24,13 +25,16 @@ from src.ai_client import (
 from src.compliance import (
     ValidationIssue,
     dump_yaml,
+    find_placeholders,
     get_failed_paths,
     parse_schema,
     parse_yaml,
     safe_merge,
+    validate_candidate_yaml,
     validate_values,
 )
 from src.events import (
+    DecisionConflictError,
     EventStore,
     compute_metrics,
     get_manual_fix_time_seconds,
@@ -76,6 +80,7 @@ class AnalyzeResponse(BaseModel):
     ai_called: bool
     retries: int
     model_name: str | None = None
+    source: str | None = None
     patch: dict[str, Any]
     fixed_yaml: str
     reasoning: str
@@ -84,6 +89,18 @@ class AnalyzeResponse(BaseModel):
     secrets_masked: int = 0
     response_time_ms: int | None = None
     token_count: int | None = None
+    has_placeholder: bool = False
+
+
+class ValidateRequest(BaseModel):
+    yaml_content: str
+    schema_content: str
+
+
+class ValidateResponse(BaseModel):
+    valid: bool
+    has_placeholder: bool
+    errors: list[dict[str, Any]]
 
 
 class DecisionRequest(BaseModel):
@@ -197,7 +214,15 @@ def analyze_helm(
             token_count=None,
         )
 
-    model_name = (request.model_name or "").strip() or get_default_model()
+    is_fake_ai = bool(getattr(ai_client, "is_fake", False)) or isinstance(
+        ai_client, DeterministicFakeAIClient
+    )
+    model_name = (
+        FAKE_AI_MODEL_NAME
+        if is_fake_ai
+        else ((request.model_name or "").strip() or get_default_model())
+    )
+    recorded_source = "test" if is_fake_ai else request.source
     masked_values, secret_map = mask_secrets(current_values)
     masked_yaml = dump_yaml(masked_values)
     failed_paths = get_failed_paths(errors_before)
@@ -253,7 +278,7 @@ def analyze_helm(
             token_count=token_count,
             passed_schema=passed_schema,
             decision="pending",
-            source=request.source,
+            source=recorded_source,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -269,6 +294,7 @@ def analyze_helm(
         )
 
     restored_values = unmask_secrets(merged_masked, secret_map)
+    has_placeholder = len(find_placeholders(restored_values)) > 0
 
     return AnalyzeResponse(
         fix_id=saved_event["fix_id"],
@@ -277,6 +303,7 @@ def analyze_helm(
         ai_called=True,
         retries=retries,
         model_name=model_name,
+        source=recorded_source,
         patch=ai_result.fix.patch,
         fixed_yaml=dump_yaml(restored_values),
         reasoning=ai_result.fix.reasoning,
@@ -285,7 +312,18 @@ def analyze_helm(
         secrets_masked=len(secret_map),
         response_time_ms=response_time_ms,
         token_count=token_count,
+        has_placeholder=has_placeholder,
     )
+
+
+@app.post("/api/validate", response_model=ValidateResponse)
+def validate_yaml_endpoint(request: ValidateRequest) -> ValidateResponse:
+    """Validate YAML syntax, JSON Schema compliance, and placeholder absence without calling AI."""
+    try:
+        result = validate_candidate_yaml(request.yaml_content, request.schema_content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return ValidateResponse(**result)
 
 
 @app.post("/api/events/{fix_id}/decision")
@@ -294,7 +332,7 @@ def record_decision(
     request: DecisionRequest,
     event_store: EventStore = Depends(get_event_store),
 ) -> dict[str, Any]:
-    """Record a developer's decision (accepted, edited_then_accepted, or rejected)."""
+    """Atomically claim and record a decision (returns 409 if already decided)."""
     try:
         updated = event_store.update_decision(
             fix_id,
@@ -304,12 +342,30 @@ def record_decision(
             pr_url=request.pr_url,
             pr_status=request.pr_status,
         )
+    except DecisionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     if updated is None:
         raise HTTPException(status_code=404, detail=f"Fix event '{fix_id}' not found.")
     return updated
+
+
+@app.post("/api/events/{fix_id}/decision/release")
+def release_decision(
+    fix_id: str,
+    event_store: EventStore = Depends(get_event_store),
+) -> dict[str, Any]:
+    """Release a claimed decision back to pending if opening the PR failed."""
+    try:
+        released = event_store.release_decision(fix_id)
+    except DecisionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    if released is None:
+        raise HTTPException(status_code=404, detail=f"Fix event '{fix_id}' not found.")
+    return released
 
 
 @app.patch("/api/events/{fix_id}/pr")
