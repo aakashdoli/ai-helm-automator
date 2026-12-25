@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from google import genai
@@ -26,6 +27,14 @@ class AIFixResponse(BaseModel):
         )
     )
     reasoning: str = Field(description="Short explanation of the compliance fixes made.")
+
+
+@dataclass(frozen=True)
+class AIGenerationResult:
+    """Validated AI fix paired with optional provider token usage metadata."""
+
+    fix: AIFixResponse
+    token_count: int | None = None
 
 
 class AIConfigurationError(RuntimeError):
@@ -56,7 +65,17 @@ class AIClient(Protocol):
 
     def is_configured(self) -> bool: ...
 
-    def generate_fix(self, prompt: str, model_name: str) -> AIFixResponse: ...
+    def generate_fix(self, prompt: str, model_name: str) -> AIGenerationResult: ...
+
+
+def _extract_token_count(response: Any) -> int | None:
+    usage = getattr(response, "usage_metadata", None)
+    if usage is None:
+        return None
+    total = getattr(usage, "total_token_count", None)
+    if isinstance(total, int) and total >= 0:
+        return total
+    return None
 
 
 class GeminiAIClient:
@@ -73,7 +92,7 @@ class GeminiAIClient:
     def is_configured(self) -> bool:
         return bool(self._resolve_api_key())
 
-    def generate_fix(self, prompt: str, model_name: str) -> AIFixResponse:
+    def generate_fix(self, prompt: str, model_name: str) -> AIGenerationResult:
         api_key = self._resolve_api_key()
         if not api_key:
             raise AIConfigurationError(
@@ -91,7 +110,8 @@ class GeminiAIClient:
             )
             if not response.text:
                 raise AIResponseError("AI model returned an empty response.")
-            return AIFixResponse.model_validate_json(response.text)
+            parsed = AIFixResponse.model_validate_json(response.text)
+            return AIGenerationResult(fix=parsed, token_count=_extract_token_count(response))
         except AIConfigurationError:
             raise
         except Exception as exc:
