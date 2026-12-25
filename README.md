@@ -10,52 +10,52 @@ AI Helm Automator validates Kubernetes `values.yaml` files against a shared JSON
 
 ## How it works
 
-Platform teams often find Kubernetes services missing health probes, resource requests, non-root settings, or pinned image tags, and fixing those Helm configs by hand is repetitive and easy to get wrong.
+Software services need setup files that specify safety rules—like memory limits, health checks, and exact version numbers—and fixing missing rules by hand is slow and easy to get wrong.
 
 ### 1. Pick a service to check
-Choose a microservice in the sidebar to see its current `values.yaml` side by side with the shared compliance schema (`data/schema.json`). Here `payment-service` uses the forbidden `latest` tag and is missing resource requests, probes, and a non-root security context.
+Pick a service on the left to view its setup file (`values.yaml`, a text file of service settings) next to the company rulebook (`schema`, a checklist of required settings). Here `payment-service` is missing several safety settings and uses `latest` instead of a fixed version number.
 
 ![Streamlit app with payment-service selected showing its values.yaml alongside the JSON Schema compliance policy](docs/screenshots/01-choose-service.png)
 
-### 2. Inspect the exact schema problems
-Before calling the AI, the backend validates the YAML with `jsonschema` and lists every failing rule. These deterministic error types are what get saved for analytics — the AI never guesses the error categories.
+### 2. See the exact problems first
+A rule checker scans the file before calling the AI and lists every missing or unsafe setting. These exact problem labels are saved for tracking later, so the AI never has to guess what went wrong.
 
 ![Expanded list of 5 jsonschema validation issues found in payment-service](docs/screenshots/02-problems-found.png)
 
-### 3. Review the AI fix and diff
-Gemini explains what it added and why, and the diff view highlights only new or fixed fields while leaving valid existing settings untouched. When replacing a forbidden `latest` tag, the AI inserts `REPLACE_WITH_RELEASE_TAG` instead of inventing a fake version.
+### 3. Review the AI suggestion
+The AI explains its changes in plain text and shows a diff (a color-coded view of old red lines and new green lines) without touching settings that were already valid. Instead of guessing a fake version number to replace `latest`, it inserts `REPLACE_WITH_RELEASE_TAG` as a reminder.
 
 ![AI reasoning summary and color-coded diff showing proposed additions and REPLACE_WITH_RELEASE_TAG](docs/screenshots/03-ai-fix.png)
 
-### 4. Unsafe placeholders are blocked from Accept
-Because `REPLACE_WITH_RELEASE_TAG` is still in the YAML, the **Accept & Open PR** button is disabled and a warning tells the reviewer to switch to **Edit** and enter a real container tag first.
+### 4. Unsafe placeholders cannot be accepted
+While `REPLACE_WITH_RELEASE_TAG` is still in the file, the **Accept** button is disabled so an unfinished change can never go live. A warning tells the reviewer to click **Edit** and type in a real version number first.
 
 ![Warning banner about REPLACE_WITH_RELEASE_TAG with the Accept and Open PR button disabled](docs/screenshots/04-accept-blocked.png)
 
-### 5. Edit the fix and verify the updated diff
-Clicking **Edit** opens the proposed YAML so the engineer can replace `REPLACE_WITH_RELEASE_TAG` with a real tag (`1.2.0`) and preview the updated diff. Before anything is saved, the backend re-validates the edited YAML for syntax, schema rules, and leftover placeholders without calling the AI again.
+### 5. Edit the fix and check it before saving
+Clicking **Edit** lets the reviewer replace the placeholder with a real version (`1.2.0`) and immediately see the updated green line. Before accepting, the app re-checks the edited text against the rulebook to make sure it is valid and has no placeholder left.
 
 ![Edit Proposed YAML panel with tag updated to 1.2.0 and live updated diff preview](docs/screenshots/05-edit-fix.png)
 
-### 6. Save the decision (locked against double clicks)
-Once confirmed, the backend records the decision (`edited_then_accepted`) and hides the decision buttons so the same fix cannot be decided twice or open duplicate PRs. When GitHub is connected (`GITHUB_TOKEN` and `GITHUB_REPO`), accepting a fix also creates a unique branch and opens a pull request automatically — this was switched off while taking these screenshots.
+### 6. Save the final version
+Once accepted, the page shows the **Final version** you approved, locks the decision (`edited_then_accepted`), and removes the buttons so the same fix cannot be saved twice. When connected to GitHub, clicking Accept also opens a pull request (a proposed change for teammates to review)—that was switched off while taking these screenshots.
 
-![Green Decision locked banner showing edited_then_accepted with Accept, Edit, and Reject buttons removed](docs/screenshots/06-decision-saved.png)
+![Final version YAML showing tag 1.2.0 above a green Decision locked banner with decision buttons removed](docs/screenshots/06-decision-saved.png)
 
-### 7. Already-compliant services skip the AI
-When a service like `billing-service` already satisfies every rule in `data/schema.json`, the backend reports compliance immediately and skips calling Gemini altogether.
+### 7. Services that already pass skip the AI
+When a service like `billing-service` already follows every rule, the app confirms it right away and skips calling the AI.
 
 ![billing-service showing green compliance confirmation banner without calling Gemini](docs/screenshots/07-already-correct.png)
 
-### 8. Track AI value over time
-The **AI Value** page shows fixes proposed, acceptance rate (always with the fix count behind every percentage), median review time (excluding >30-minute outliers), and weekly trends, while keeping real and sample data strictly separated.
+### 8. Track whether the AI actually helps
+The **AI Value** page shows how many fixes were proposed, accepted, rejected, or left pending each week, along with how fast people review them. Real usage data and sample data are always kept strictly separate.
 
-![AI Value dashboard displaying SAMPLE DATA warning banner, four KPI cards, and Fixes per Week bar chart](docs/screenshots/08-ai-value-sample.png)
+![AI Value dashboard displaying SAMPLE DATA warning banner, four KPI cards, and stacked Fixes per Week bar chart](docs/screenshots/08-ai-value-sample.png)
 
 *Sample data, not real results*
 
 ### Weekly Slack summary
-Every Monday morning (`08:00 UTC`), a Kubernetes `CronJob` runs `src/weekly_report.py` to fetch the last 7 days from `/api/metrics` and post a short summary to Slack (or `No fixes this week.` when count is zero). Example test output from a fake-AI dry-run in `kind`:
+Every Monday morning, an automated job fetches the past 7 days of numbers and posts a one-line summary to Slack (or `No fixes this week.` if none happened). Example test output from a fake-AI dry run:
 
 ```text
 [TEST DATA] This week: 1 fix proposed, 0 decided yet (1 pending). Most common issue: image.

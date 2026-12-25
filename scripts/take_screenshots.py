@@ -288,14 +288,21 @@ def capture_all_screenshots() -> list[Path]:
                 )
                 saved_paths.append(save_shot(page, "05-edit-fix.png"))
 
-                # 6. Decision saved: click Accept Edited Fix & Open PR; confirm buttons are gone.
+                # 6. Decision saved: click Accept Edited Fix & Open PR; confirm Final version & buttons gone.
                 page.get_by_role("button", name="Accept Edited Fix & Open PR").click()
+                page.get_by_role("heading", name="Final version").wait_for(
+                    state="visible", timeout=20_000
+                )
                 page.get_by_text("Decision locked:").wait_for(state="visible", timeout=20_000)
                 wait_for_streamlit_idle(page, settle_ms=800)
                 if page.get_by_role("button", name="Reject").count() != 0:
                     raise RuntimeError("Decision buttons should be hidden after saving decision.")
+                if page.get_by_text(PLACEHOLDER_RELEASE_TAG).count() != 0:
+                    raise RuntimeError(
+                        "Placeholder should not appear in the Final version view after accepting."
+                    )
                 scroll_locator_to_top(
-                    page, page.get_by_role("heading", name="Proposed Changes (Diff)"), offset=-76
+                    page, page.get_by_role("heading", name="Final version"), offset=-76
                 )
                 saved_paths.append(save_shot(page, "06-decision-saved.png"))
 
