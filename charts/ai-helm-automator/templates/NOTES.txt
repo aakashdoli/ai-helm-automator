@@ -1,0 +1,12 @@
+AI Helm Automator is installed in namespace {{ .Release.Namespace }}.
+
+This application has no authentication and is NOT exposed publicly.
+Access it locally using kubectl port-forward only:
+
+  # Frontend (Streamlit UI)
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "ai-helm-automator.fullname" . }}-frontend 8501:{{ .Values.frontend.service.port }}
+  # Open http://localhost:8501
+
+  # Backend (FastAPI docs & health)
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "ai-helm-automator.fullname" . }}-backend 8000:{{ .Values.backend.service.port }}
+  # Open http://localhost:8000/healthz

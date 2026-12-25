@@ -1,0 +1,81 @@
+# Both backend and frontend blocks follow data/schema.json compliance rules.
+config:
+  geminiModel: "gemini-3.5-flash-lite"
+  eventsDbPath: "/app/state/events.db"
+  manualFixTimeSeconds: ""
+  useFakeAi: "false"
+
+# Name of an existing Kubernetes Secret containing GEMINI_API_KEY, GITHUB_TOKEN,
+# GITHUB_REPO, and WEBHOOK_URL. Never commit secrets into values.yaml.
+existingSecret: "ai-helm-automator-secrets"
+
+persistence:
+  enabled: true
+  size: 1Gi
+  accessMode: ReadWriteOnce
+  storageClassName: ""
+
+backend:
+  # SQLite supports a single writer, so backend runs 1 replica with Recreate strategy.
+  replicaCount: 1
+  image:
+    repository: ai-helm-automator-backend
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8000
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  livenessProbe:
+    httpGet:
+      path: /healthz
+      port: 8000
+    initialDelaySeconds: 10
+    periodSeconds: 15
+  readinessProbe:
+    httpGet:
+      path: /readyz
+      port: 8000
+    initialDelaySeconds: 5
+    periodSeconds: 10
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+
+frontend:
+  replicaCount: 1
+  image:
+    repository: ai-helm-automator-frontend
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8501
+  resources:
+    requests:
+      cpu: 150m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  livenessProbe:
+    httpGet:
+      path: /_stcore/health
+      port: 8501
+    initialDelaySeconds: 15
+    periodSeconds: 15
+  readinessProbe:
+    httpGet:
+      path: /_stcore/health
+      port: 8501
+    initialDelaySeconds: 10
+    periodSeconds: 10
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
