@@ -10,6 +10,7 @@ import pytest
 from src.events import (
     MAX_REVIEW_TIME_SECONDS,
     REJECT_REASONS,
+    DecisionConflictError,
     EventStore,
     compute_metrics,
 )
@@ -308,13 +309,143 @@ def test_validation_rejects_bad_decisions_and_reasons(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="negative"):
         store.update_decision(event["fix_id"], decision="accepted", review_time_seconds=-5.0)
 
-    # All four canonical reject reasons work.
+    # All four canonical reject reasons work (each on its own pending fix).
     for reason in REJECT_REASONS:
+        fresh = store.record_fix(
+            service_name="cart-service",
+            team_name="checkout",
+            model_name="gemini-3.5-flash-lite",
+            error_types=["resources"],
+            response_time_ms=100,
+            token_count=150,
+            passed_schema=True,
+        )
         updated = store.update_decision(
-            event["fix_id"], decision="rejected", reject_reason=reason, review_time_seconds=12.5
+            fresh["fix_id"], decision="rejected", reject_reason=reason, review_time_seconds=12.5
         )
         assert updated is not None
         assert updated["reject_reason"] == reason
+
+
+def test_second_decision_raises_conflict_and_preserves_first_decision(tmp_path: Path) -> None:
+    store = EventStore(tmp_path / "events.db")
+    event = store.record_fix(
+        service_name="payment-service",
+        team_name="payments",
+        model_name="gemini-3.5-flash-lite",
+        error_types=["image_tag"],
+        response_time_ms=200,
+        token_count=180,
+        passed_schema=True,
+    )
+
+    first = store.update_decision(
+        event["fix_id"], decision="accepted", review_time_seconds=25.0
+    )
+    assert first is not None and first["decision"] == "accepted"
+
+    with pytest.raises(DecisionConflictError):
+        store.update_decision(
+            event["fix_id"],
+            decision="rejected",
+            reject_reason="wrong value",
+            review_time_seconds=30.0,
+        )
+
+    # First decision is preserved untouched.
+    stored = store.get_event(event["fix_id"])
+    assert stored is not None
+    assert stored["decision"] == "accepted"
+    assert stored["review_time_seconds"] == 25.0
+    assert stored["reject_reason"] is None
+
+
+def test_release_decision_allows_retry_unless_pr_exists(tmp_path: Path) -> None:
+    store = EventStore(tmp_path / "events.db")
+    event = store.record_fix(
+        service_name="order-service",
+        team_name="payments",
+        model_name="gemini-3.5-flash-lite",
+        error_types=["security_context"],
+        response_time_ms=210,
+        token_count=190,
+        passed_schema=True,
+    )
+
+    store.update_decision(event["fix_id"], decision="accepted", review_time_seconds=15.0)
+    released = store.release_decision(event["fix_id"])
+    assert released is not None
+    assert released["decision"] == "pending"
+    assert released["review_time_seconds"] is None
+
+    # After release, deciding again works.
+    decided = store.update_decision(
+        event["fix_id"],
+        decision="edited_then_accepted",
+        review_time_seconds=45.0,
+        pr_url="https://github.com/acme/repo/pull/99",
+        pr_status="open",
+    )
+    assert decided is not None and decided["decision"] == "edited_then_accepted"
+
+    # Once a PR URL is attached, release is refused.
+    with pytest.raises(DecisionConflictError):
+        store.release_decision(event["fix_id"])
+
+
+def test_source_test_works_on_existing_database_and_is_excluded_from_real(tmp_path: Path) -> None:
+    db_file = tmp_path / "existing_events.db"
+    # Simulate an existing DB created before 'test' source was added.
+    with sqlite3.connect(str(db_file)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE fix_events (
+                fix_id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                service_name TEXT NOT NULL,
+                team_name TEXT NOT NULL,
+                model_name TEXT NOT NULL,
+                error_types_json TEXT NOT NULL,
+                response_time_ms INTEGER NOT NULL,
+                token_count INTEGER,
+                passed_schema INTEGER NOT NULL,
+                decision TEXT NOT NULL DEFAULT 'pending',
+                reject_reason TEXT,
+                review_time_seconds REAL,
+                pr_url TEXT,
+                pr_status TEXT,
+                source TEXT NOT NULL DEFAULT 'real'
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO fix_events VALUES (
+                'legacy-real-1', '2026-12-20T10:00:00Z', 'payment-service', 'payments',
+                'gemini-3.5-flash-lite', '["image_tag"]', 300, 200, 1,
+                'accepted', NULL, 30.0, NULL, NULL, 'real'
+            )
+            """
+        )
+
+    store = EventStore(db_file)
+    store.record_fix(
+        service_name="ci-smoke",
+        team_name="platform",
+        model_name="fake-ai",
+        error_types=["image"],
+        response_time_ms=5,
+        token_count=150,
+        passed_schema=True,
+        source="test",
+    )
+
+    real_events = store.list_events(source="real")
+    test_events = store.list_events(source="test")
+    assert [e["fix_id"] for e in real_events] == ["legacy-real-1"]
+    assert len(test_events) == 1
+    assert test_events[0]["model_name"] == "fake-ai"
+    assert compute_metrics(real_events)["proposed"] == 1
 
 
 def test_database_schema_does_not_store_yaml_secrets_or_personal_names(tmp_path: Path) -> None:

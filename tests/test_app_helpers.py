@@ -226,11 +226,12 @@ def test_compute_review_time_seconds_and_submit_decision(
 
     fake_resp = MagicMock()
     fake_resp.ok = True
+    fake_resp.status_code = 200
     fake_resp.json.return_value = {"fix_id": "abc", "decision": "accepted"}
     mock_post = MagicMock(return_value=fake_resp)
     monkeypatch.setattr(requests, "post", mock_post)
 
-    saved, err = submit_decision(
+    saved, err, status_code = submit_decision(
         "abc",
         decision="accepted",
         review_time_seconds=42.35,
@@ -238,7 +239,135 @@ def test_compute_review_time_seconds_and_submit_decision(
         pr_status="open",
     )
     assert err is None
+    assert status_code == 200
     assert saved == {"fix_id": "abc", "decision": "accepted"}
     mock_post.assert_called_once()
+
+
+def test_placeholder_detection_and_unchanged_edit_classification() -> None:
+    from src.app import determine_acceptance_decision
+    from src.compliance import contains_placeholder
+
+    assert contains_placeholder("image:\n  tag: REPLACE_WITH_RELEASE_TAG\n") is True
+    assert contains_placeholder("image:\n  tag: 1.2.3\n") is False
+
+    assert determine_acceptance_decision("replicaCount: 2\n", "replicaCount: 2\n") == "accepted"
+    assert determine_acceptance_decision("replicaCount: 2\n", "  replicaCount: 2  ") == "accepted"
+    assert (
+        determine_acceptance_decision("replicaCount: 2\n", "replicaCount: 3\n")
+        == "edited_then_accepted"
+    )
+
+
+def test_execute_accept_flow_blocks_invalid_or_placeholder_yaml(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.app import execute_accept_flow
+
+    val_resp = MagicMock()
+    val_resp.ok = True
+    val_resp.json.return_value = {
+        "valid": False,
+        "has_placeholder": True,
+        "errors": [{"path": "image.tag", "message": "Contains placeholder REPLACE_WITH_RELEASE_TAG"}],
+    }
+    mock_post = MagicMock(return_value=val_resp)
+    monkeypatch.setattr(requests, "post", mock_post)
+    pr_creator = MagicMock()
+
+    ok, msg, saved, pr_result = execute_accept_flow(
+        fix_id="fix-1",
+        service_name="payment-service",
+        proposed_yaml="image:\n  tag: REPLACE_WITH_RELEASE_TAG\n",
+        yaml_to_commit="image:\n  tag: REPLACE_WITH_RELEASE_TAG\n",
+        schema_content="{}",
+        reasoning="Fix",
+        review_time_seconds=12.0,
+        github_configured=True,
+        pr_creator=pr_creator,
+    )
+
+    assert ok is False
+    assert "REPLACE_WITH_RELEASE_TAG" in msg
+    assert saved is None
+    assert pr_result is None
+    # Only /api/validate was called — decision was NEVER claimed and PR was NEVER created.
+    assert mock_post.call_count == 1
+    assert mock_post.call_args[0][0].endswith("/api/validate")
+    pr_creator.assert_not_called()
+
+
+def test_execute_accept_flow_claims_before_pr_and_releases_on_pr_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.app import execute_accept_flow
+    from src.utils import PRResult
+
+    call_log: list[str] = []
+
+    def fake_post(url, **kwargs):
+        resp = MagicMock()
+        if url.endswith("/api/validate"):
+            call_log.append("validate")
+            resp.ok = True
+            resp.status_code = 200
+            resp.json.return_value = {"valid": True, "has_placeholder": False, "errors": []}
+        elif url.endswith("/decision"):
+            call_log.append(f"claim:{kwargs['json']['decision']}")
+            resp.ok = True
+            resp.status_code = 200
+            resp.json.return_value = {"fix_id": "fix-2", "decision": kwargs["json"]["decision"]}
+        elif url.endswith("/decision/release"):
+            call_log.append("release")
+            resp.ok = True
+            resp.status_code = 200
+            resp.json.return_value = {"fix_id": "fix-2", "decision": "pending"}
+        return resp
+
+    def failing_pr_creator(**kwargs):
+        call_log.append("open_pr")
+        return PRResult(success=False, error="GitHub 500 error")
+
+    monkeypatch.setattr(requests, "post", fake_post)
+
+    ok, msg, saved, _ = execute_accept_flow(
+        fix_id="fix-2",
+        service_name="order-service",
+        proposed_yaml="replicaCount: 2\n",
+        yaml_to_commit="replicaCount: 2\n",  # unchanged -> saved as 'accepted'
+        schema_content="{}",
+        reasoning="Fix",
+        review_time_seconds=15.0,
+        github_configured=True,
+        pr_creator=failing_pr_creator,
+    )
+
+    assert ok is False
+    assert "GitHub 500 error" in msg
+    assert saved is None
+    # Exact order: validate -> claim('accepted') BEFORE open_pr -> release on failure.
+    assert call_log == ["validate", "claim:accepted", "open_pr", "release"]
+
+
+def test_fetch_github_pr_status_open_merged_closed() -> None:
+    from src.utils import fetch_github_pr_status, parse_github_pr_url
+
+    assert parse_github_pr_url("https://github.com/acme/repo/pull/42") == ("acme/repo", 42)
+    assert parse_github_pr_url("not-a-pr-url") is None
+
+    for merged, state, expected in [
+        (True, "closed", "merged"),
+        (False, "closed", "closed"),
+        (False, "open", "open"),
+    ]:
+        repo = MagicMock()
+        repo.get_pull.return_value = SimpleNamespace(merged=merged, state=state)
+        gh = MagicMock()
+        gh.get_repo.return_value = repo
+        status, err = fetch_github_pr_status(
+            "https://github.com/acme/repo/pull/42", github_client=gh
+        )
+        assert err is None
+        assert status == expected
 
 

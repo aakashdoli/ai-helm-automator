@@ -78,6 +78,68 @@ def test_format_weekly_message_full_summary() -> None:
     )
 
 
+def test_format_weekly_message_singular_vs_plural_and_test_prefix() -> None:
+    one_pending = format_weekly_message(
+        {
+            "proposed": 1,
+            "decided": 0,
+            "pending": 1,
+            "accepted_total": 0,
+            "acceptance_rate_pct": None,
+            "error_type_stats": [{"error_type": "image", "proposed": 1, "decided": 0}],
+            "source": "test",
+        }
+    )
+    assert one_pending == (
+        "[TEST DATA] This week: 1 fix proposed, 0 decided yet (1 pending). "
+        "Most common issue: image."
+    )
+
+    one_decided = format_weekly_message(
+        {
+            "proposed": 1,
+            "decided": 1,
+            "pending": 0,
+            "accepted_total": 1,
+            "acceptance_rate_pct": 100.0,
+            "error_type_stats": [
+                {
+                    "error_type": "image_tag",
+                    "proposed": 1,
+                    "decided": 1,
+                    "accepted_total": 1,
+                    "acceptance_rate": 1.0,
+                    "acceptance_rate_pct": 100.0,
+                }
+            ],
+            "source": "real",
+        }
+    )
+    assert one_decided.startswith("This week: 1 fix proposed, 1 of 1 decided")
+
+    two_decided = format_weekly_message(
+        {
+            "proposed": 2,
+            "decided": 2,
+            "pending": 0,
+            "accepted_total": 1,
+            "acceptance_rate_pct": 50.0,
+            "error_type_stats": [
+                {
+                    "error_type": "image_tag",
+                    "proposed": 2,
+                    "decided": 2,
+                    "accepted_total": 1,
+                    "acceptance_rate": 0.5,
+                    "acceptance_rate_pct": 50.0,
+                }
+            ],
+            "source": "real",
+        }
+    )
+    assert two_decided.startswith("This week: 2 fixes proposed, 1 of 2 decided")
+
+
 def test_dry_run_prints_message_without_posting_to_slack(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

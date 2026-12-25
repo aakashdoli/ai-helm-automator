@@ -23,7 +23,9 @@ USER_SERVICE_YAML = (PROJECT_ROOT / "microservices" / "user-service" / "values.y
 
 
 class FakeAIClient:
-    """Deterministic fake AI client that records prompts and returns queued responses."""
+    """Deterministic mock AI client for testing real-model API flows without a Gemini key."""
+
+    is_fake: bool = False
 
     def __init__(
         self,
@@ -445,4 +447,140 @@ def test_gemini_client_retries_once_on_transient_503(monkeypatch: pytest.MonkeyP
     assert attempts["count"] == 2
     assert result.fix.patch == {"replicaCount": 2}
     assert result.token_count == 111
+
+
+def test_fake_ai_always_records_source_test_and_model_fake_ai(
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_env_and_db: EventStore,
+) -> None:
+    monkeypatch.setenv("USE_FAKE_AI", "true")
+    client = TestClient(app)
+
+    # Even if the caller passes source='real' and a Gemini model name, fake AI overrides both.
+    response = client.post(
+        "/api/analyze",
+        json={
+            "yaml_content": "replicaCount: 1\n",
+            "schema_content": SCHEMA_TEXT,
+            "model_name": "gemini-3.8-flash",
+            "service_name": "smoke-service",
+            "team_name": "platform",
+            "source": "real",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["source"] == "test"
+    assert body["model_name"] == "fake-ai"
+
+    saved = isolated_env_and_db.get_event(body["fix_id"])
+    assert saved is not None
+    assert saved["source"] == "test"
+    assert saved["model_name"] == "fake-ai"
+
+    # Real endpoints must NEVER include fake-ai test events.
+    assert client.get("/api/events", params={"source": "real"}).json() == []
+    assert client.get("/api/metrics", params={"source": "real"}).json()["proposed"] == 0
+    assert len(client.get("/api/events", params={"source": "test"}).json()) == 1
+
+
+def test_validate_endpoint_checks_yaml_schema_and_placeholder_without_calling_ai() -> None:
+    fake_ai = FakeAIClient(responses=[])
+    app.dependency_overrides[get_ai_client] = lambda: fake_ai
+    client = TestClient(app)
+
+    # 1. Valid compliant YAML without placeholder passes.
+    ok_resp = client.post(
+        "/api/validate",
+        json={"yaml_content": COMPLIANT_YAML, "schema_content": SCHEMA_TEXT},
+    )
+    assert ok_resp.status_code == 200
+    assert ok_resp.json() == {"valid": True, "has_placeholder": False, "errors": []}
+
+    # 2. YAML containing REPLACE_WITH_RELEASE_TAG is rejected even though it matches JSON Schema.
+    placeholder_yaml = COMPLIANT_YAML.replace('"3.4.1"', '"REPLACE_WITH_RELEASE_TAG"')
+    ph_resp = client.post(
+        "/api/validate",
+        json={"yaml_content": placeholder_yaml, "schema_content": SCHEMA_TEXT},
+    )
+    assert ph_resp.status_code == 200
+    ph_body = ph_resp.json()
+    assert ph_body["valid"] is False
+    assert ph_body["has_placeholder"] is True
+    assert any(err["error_type"] == "placeholder_value" for err in ph_body["errors"])
+
+    # 3. Broken YAML syntax returns valid=False.
+    bad_yaml_resp = client.post(
+        "/api/validate",
+        json={"yaml_content": "replicaCount: [broken", "schema_content": SCHEMA_TEXT},
+    )
+    assert bad_yaml_resp.status_code == 200
+    assert bad_yaml_resp.json()["valid"] is False
+    assert bad_yaml_resp.json()["errors"][0]["error_type"] == "yaml_syntax"
+
+    # 4. Schema-failing YAML returns valid=False.
+    schema_fail_resp = client.post(
+        "/api/validate",
+        json={"yaml_content": "replicaCount: 0\n", "schema_content": SCHEMA_TEXT},
+    )
+    assert schema_fail_resp.status_code == 200
+    assert schema_fail_resp.json()["valid"] is False
+
+    # AI was never called.
+    assert len(fake_ai.calls) == 0
+
+
+def test_second_decision_returns_409_and_release_allows_retry(
+    isolated_env_and_db: EventStore,
+) -> None:
+    client = TestClient(app)
+    event = isolated_env_and_db.record_fix(
+        service_name="payment-service",
+        team_name="payments",
+        model_name="gemini-3.5-flash-lite",
+        error_types=["image_tag"],
+        response_time_ms=300,
+        token_count=200,
+        passed_schema=True,
+    )
+    fix_id = event["fix_id"]
+
+    # First decision succeeds.
+    first = client.post(
+        f"/api/events/{fix_id}/decision",
+        json={"decision": "accepted", "review_time_seconds": 20.0},
+    )
+    assert first.status_code == 200
+    assert first.json()["decision"] == "accepted"
+
+    # Second decision returns 409 Conflict and preserves the first decision.
+    second = client.post(
+        f"/api/events/{fix_id}/decision",
+        json={"decision": "rejected", "reject_reason": "unsafe", "review_time_seconds": 25.0},
+    )
+    assert second.status_code == 409
+    stored = isolated_env_and_db.get_event(fix_id)
+    assert stored is not None and stored["decision"] == "accepted"
+
+    # Release succeeds while no PR URL is attached, letting the user retry.
+    rel = client.post(f"/api/events/{fix_id}/decision/release")
+    assert rel.status_code == 200
+    assert rel.json()["decision"] == "pending"
+
+    retry = client.post(
+        f"/api/events/{fix_id}/decision",
+        json={"decision": "edited_then_accepted", "review_time_seconds": 40.0},
+    )
+    assert retry.status_code == 200
+    assert retry.json()["decision"] == "edited_then_accepted"
+
+    # Once a PR URL is attached, release returns 409.
+    attach = client.patch(
+        f"/api/events/{fix_id}/pr",
+        json={"pr_url": "https://github.com/acme/repo/pull/55", "pr_status": "open"},
+    )
+    assert attach.status_code == 200
+    rel_after_pr = client.post(f"/api/events/{fix_id}/decision/release")
+    assert rel_after_pr.status_code == 409
 
