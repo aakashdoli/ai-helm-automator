@@ -32,9 +32,17 @@ def test_sync_review_state_clears_fix_when_service_yaml_or_schema_changes() -> N
     assert state["fixed_yaml"] == "replicaCount: 2"
 
     # Switching to another service MUST clear the previous service's fix (wrong-service bug).
+    state["fix_shown_at"] = 123.45
+    state["edit_mode"] = True
+    state["reject_mode"] = True
+    state["decision_saved"] = {"decision": "accepted"}
     assert sync_review_state(state, "cart-service", "replicaCount: 1", "{}") is True
     assert state["ai_response"] is None
     assert state["fixed_yaml"] is None
+    assert state["fix_shown_at"] is None
+    assert state["edit_mode"] is False
+    assert state["reject_mode"] is False
+    assert state["decision_saved"] is None
 
     # Populate fix for cart-service, then edit YAML -> must clear.
     state["ai_response"] = {"reasoning": "Fixed cart-service"}
@@ -205,4 +213,32 @@ def test_app_discovers_all_example_services_and_loads_schema() -> None:
     schema_text, err = load_default_schema()
     assert err is None
     assert "securityContext" in schema_text
+
+
+def test_compute_review_time_seconds_and_submit_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.app import compute_review_time_seconds, submit_decision
+
+    assert compute_review_time_seconds(None, now=100.0) is None
+    assert compute_review_time_seconds(100.0, now=142.346) == 42.35
+    assert compute_review_time_seconds(150.0, now=140.0) == 0.0
+
+    fake_resp = MagicMock()
+    fake_resp.ok = True
+    fake_resp.json.return_value = {"fix_id": "abc", "decision": "accepted"}
+    mock_post = MagicMock(return_value=fake_resp)
+    monkeypatch.setattr(requests, "post", mock_post)
+
+    saved, err = submit_decision(
+        "abc",
+        decision="accepted",
+        review_time_seconds=42.35,
+        pr_url="https://github.com/acme/repo/pull/5",
+        pr_status="open",
+    )
+    assert err is None
+    assert saved == {"fix_id": "abc", "decision": "accepted"}
+    mock_post.assert_called_once()
+
 
