@@ -163,7 +163,7 @@ def format_review_time_kpi(metrics: dict[str, Any]) -> tuple[str, str]:
 
 def format_time_saved_kpi(metrics: dict[str, Any]) -> tuple[str, str]:
     if metrics.get("estimated_time_saved_status") != "measured":
-        return "Not measured yet", "Set MANUAL_FIX_TIME_SECONDS after timing 5+ manual fixes"
+        return "Not measured yet", "Set MANUAL_FIX_TIME_SECONDS"
     per_fix = metrics.get("estimated_time_saved_per_fix_seconds")
     total = metrics.get("estimated_total_time_saved_seconds")
     accepted_total = metrics.get("accepted_total", 0)
@@ -291,22 +291,23 @@ def render_dashboard() -> None:
         return
 
     # Top-level KPIs (always display counts behind every percentage).
-    k1, k2, k3, k4 = st.columns(4)
+    k1, k2, k3, k4 = st.columns([1.0, 1.15, 1.25, 1.5])
     with k1:
         st.metric(
             f"Fixes Proposed{data_tag}",
             str(metrics["proposed"]),
             f"{metrics['decided']} decided | {metrics['pending']} pending",
+            delta_color="off",
         )
     with k2:
         val, cap = format_acceptance_kpi(metrics)
-        st.metric(f"Acceptance Rate{data_tag}", val, cap)
+        st.metric(f"Acceptance Rate{data_tag}", val, cap, delta_color="off")
     with k3:
         val, cap = format_review_time_kpi(metrics)
-        st.metric(f"Median Review Time{data_tag}", val, cap)
+        st.metric(f"Median Review Time{data_tag}", val, cap, delta_color="off")
     with k4:
         val, cap = format_time_saved_kpi(metrics)
-        st.metric(f"Estimated Time Saved{data_tag}", val, cap)
+        st.metric(f"Estimated Time Saved{data_tag}", val, cap, delta_color="off")
 
     if metrics["proposed"] == 0:
         if use_sample:
