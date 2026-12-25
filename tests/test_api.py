@@ -410,3 +410,39 @@ def test_analyze_returns_400_on_bad_yaml_or_schema() -> None:
         json={"yaml_content": COMPLIANT_YAML, "schema_content": "{bad json"},
     )
     assert bad_schema.status_code == 400
+
+
+def test_gemini_client_retries_once_on_transient_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from src import ai_client as ai_mod
+
+    attempts = {"count": 0}
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise RuntimeError("503 UNAVAILABLE: high demand")
+            return SimpleNamespace(
+                text='{"patch": {"replicaCount": 2}, "reasoning": "ok"}',
+                usage_metadata=SimpleNamespace(total_token_count=111),
+            )
+
+    monkeypatch.setattr(
+        ai_mod.genai,
+        "Client",
+        lambda api_key: SimpleNamespace(models=FakeModels()),
+    )
+
+    client = GeminiAIClient(
+        api_key="fake-test-key",
+        max_transient_retries=2,
+        retry_backoff_seconds=0.0,
+    )
+    result = client.generate_fix("prompt", "gemini-3.5-flash-lite")
+
+    assert attempts["count"] == 2
+    assert result.fix.patch == {"replicaCount": 2}
+    assert result.token_count == 111
+

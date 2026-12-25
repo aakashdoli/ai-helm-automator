@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -78,11 +79,23 @@ def _extract_token_count(response: Any) -> int | None:
     return None
 
 
+def _is_transient_provider_error(exc: Exception) -> bool:
+    text = str(exc).upper()
+    return any(code in text for code in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED"))
+
+
 class GeminiAIClient:
     """Lazy Gemini client that allows the app to start without GEMINI_API_KEY."""
 
-    def __init__(self, api_key: str | None = None) -> None:
+    def __init__(
+        self,
+        api_key: str | None = None,
+        max_transient_retries: int = 2,
+        retry_backoff_seconds: float = 1.5,
+    ) -> None:
         self._explicit_api_key = api_key
+        self._max_transient_retries = max(0, max_transient_retries)
+        self._retry_backoff_seconds = max(0.0, retry_backoff_seconds)
 
     def _resolve_api_key(self) -> str:
         if self._explicit_api_key is not None:
@@ -100,22 +113,30 @@ class GeminiAIClient:
             )
 
         client = genai.Client(api_key=api_key)
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                ),
-            )
-            if not response.text:
-                raise AIResponseError("AI model returned an empty response.")
-            parsed = AIFixResponse.model_validate_json(response.text)
-            return AIGenerationResult(fix=parsed, token_count=_extract_token_count(response))
-        except AIConfigurationError:
-            raise
-        except Exception as exc:
-            raise AIResponseError(f"AI generation failed: {exc}") from exc
+        last_exc: Exception | None = None
+        for attempt in range(self._max_transient_retries + 1):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                    ),
+                )
+                if not response.text:
+                    raise AIResponseError("AI model returned an empty response.")
+                parsed = AIFixResponse.model_validate_json(response.text)
+                return AIGenerationResult(fix=parsed, token_count=_extract_token_count(response))
+            except AIConfigurationError:
+                raise
+            except Exception as exc:
+                last_exc = exc
+                if attempt < self._max_transient_retries and _is_transient_provider_error(exc):
+                    time.sleep(self._retry_backoff_seconds * (attempt + 1))
+                    continue
+                raise AIResponseError(f"AI generation failed: {exc}") from exc
+
+        raise AIResponseError(f"AI generation failed: {last_exc}")
 
 
 class DeterministicFakeAIClient:
