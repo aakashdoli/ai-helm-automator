@@ -228,6 +228,7 @@ def sync_review_state(
         state["review_context_key"] = context_key
         state["ai_response"] = None
         state["fixed_yaml"] = None
+        state["accepted_yaml"] = None
         state["pr_result"] = None
         state["fix_shown_at"] = None
         state["edit_mode"] = False
@@ -237,6 +238,7 @@ def sync_review_state(
 
     state.setdefault("ai_response", None)
     state.setdefault("fixed_yaml", None)
+    state.setdefault("accepted_yaml", None)
     state.setdefault("pr_result", None)
     state.setdefault("fix_shown_at", None)
     state.setdefault("edit_mode", False)

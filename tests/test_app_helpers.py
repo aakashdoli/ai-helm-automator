@@ -371,3 +371,61 @@ def test_fetch_github_pr_status_open_merged_closed() -> None:
         assert status == expected
 
 
+def test_final_version_displays_accepted_yaml_without_placeholder_and_never_stores_in_db(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.app import execute_accept_flow, select_display_yaml
+
+    ai_suggested = "image:\n  repository: ghcr.io/acme/payment-service\n  tag: REPLACE_WITH_RELEASE_TAG\n"
+    edited_final = "image:\n  repository: ghcr.io/acme/payment-service\n  tag: 1.2.0\n"
+
+    # Before a decision, show the AI suggestion.
+    title, yaml_shown = select_display_yaml(ai_suggested, None, None)
+    assert title == "Proposed Changes (Diff)"
+    assert yaml_shown == ai_suggested
+
+    # After edited_then_accepted, show "Final version" with the edited YAML and no placeholder.
+    decision_record = {"fix_id": "fix-99", "decision": "edited_then_accepted"}
+    title_after, yaml_after = select_display_yaml(ai_suggested, decision_record, edited_final)
+    assert title_after == "Final version"
+    assert yaml_after == edited_final
+    assert "1.2.0" in yaml_after
+    assert "REPLACE_WITH_RELEASE_TAG" not in yaml_after
+
+    # Switching services clears accepted_yaml from session state.
+    state = {"review_context_key": ("payment-service", "a", "s"), "accepted_yaml": edited_final}
+    sync_review_state(state, "billing-service", "b", "s")
+    assert state["accepted_yaml"] is None
+
+    # Decision API payload never sends YAML content to the database.
+    sent_decision_payloads: list[dict] = []
+
+    def fake_post(url, json=None, timeout=None):
+        resp = MagicMock()
+        resp.ok = True
+        resp.status_code = 200
+        if url.endswith("/api/validate"):
+            resp.json.return_value = {"valid": True, "has_placeholder": False, "errors": []}
+        elif url.endswith("/decision"):
+            sent_decision_payloads.append(json or {})
+            resp.json.return_value = {"fix_id": "fix-99", "decision": "edited_then_accepted"}
+        return resp
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    ok, _, saved, _ = execute_accept_flow(
+        fix_id="fix-99",
+        service_name="payment-service",
+        proposed_yaml=ai_suggested,
+        yaml_to_commit=edited_final,
+        schema_content="{}",
+        reasoning="Fix",
+        review_time_seconds=20.0,
+        github_configured=False,
+    )
+    assert ok is True
+    assert saved is not None
+    assert len(sent_decision_payloads) == 1
+    assert "yaml" not in str(sent_decision_payloads[0]).lower()
+    assert "1.2.0" not in str(sent_decision_payloads[0])
+
+

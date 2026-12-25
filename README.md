@@ -8,6 +8,61 @@ AI Helm Automator validates Kubernetes `values.yaml` files against a shared JSON
 
 ---
 
+## How it works
+
+Software services need setup files that specify safety rules—like memory limits, health checks, and exact version numbers—and fixing missing rules by hand is slow and easy to get wrong.
+
+### 1. Pick a service to check
+Pick a service on the left to view its setup file (`values.yaml`, a text file of service settings) next to the company rulebook (`schema`, a checklist of required settings). Here `payment-service` is missing several safety settings and uses `latest` instead of a fixed version number.
+
+![Streamlit app with payment-service selected showing its values.yaml alongside the JSON Schema compliance policy](docs/screenshots/01-choose-service.png)
+
+### 2. See the exact problems first
+A rule checker scans the file before calling the AI and lists every missing or unsafe setting. These exact problem labels are saved for tracking later, so the AI never has to guess what went wrong.
+
+![Expanded list of 5 jsonschema validation issues found in payment-service](docs/screenshots/02-problems-found.png)
+
+### 3. Review the AI suggestion
+The AI explains its changes in plain text and shows a diff (a color-coded view of old red lines and new green lines) without touching settings that were already valid. Instead of guessing a fake version number to replace `latest`, it inserts `REPLACE_WITH_RELEASE_TAG` as a reminder.
+
+![AI reasoning summary and color-coded diff showing proposed additions and REPLACE_WITH_RELEASE_TAG](docs/screenshots/03-ai-fix.png)
+
+### 4. Unsafe placeholders cannot be accepted
+While `REPLACE_WITH_RELEASE_TAG` is still in the file, the **Accept** button is disabled so an unfinished change can never go live. A warning tells the reviewer to click **Edit** and type in a real version number first.
+
+![Warning banner about REPLACE_WITH_RELEASE_TAG with the Accept and Open PR button disabled](docs/screenshots/04-accept-blocked.png)
+
+### 5. Edit the fix and check it before saving
+Clicking **Edit** lets the reviewer replace the placeholder with a real version (`1.2.0`) and immediately see the updated green line. Before accepting, the app re-checks the edited text against the rulebook to make sure it is valid and has no placeholder left.
+
+![Edit Proposed YAML panel with tag updated to 1.2.0 and live updated diff preview](docs/screenshots/05-edit-fix.png)
+
+### 6. Save the final version
+Once accepted, the page shows the **Final version** you approved, locks the decision (`edited_then_accepted`), and removes the buttons so the same fix cannot be saved twice. When connected to GitHub, clicking Accept also opens a pull request (a proposed change for teammates to review)—that was switched off while taking these screenshots.
+
+![Final version YAML showing tag 1.2.0 above a green Decision locked banner with decision buttons removed](docs/screenshots/06-decision-saved.png)
+
+### 7. Services that already pass skip the AI
+When a service like `billing-service` already follows every rule, the app confirms it right away and skips calling the AI.
+
+![billing-service showing green compliance confirmation banner without calling Gemini](docs/screenshots/07-already-correct.png)
+
+### 8. Track whether the AI actually helps
+The **AI Value** page shows how many fixes were proposed, accepted, rejected, or left pending each week, along with how fast people review them. Real usage data and sample data are always kept strictly separate.
+
+![AI Value dashboard displaying SAMPLE DATA warning banner, four KPI cards, and stacked Fixes per Week bar chart](docs/screenshots/08-ai-value-sample.png)
+
+*Sample data, not real results*
+
+### Weekly Slack summary
+Every Monday morning, an automated job fetches the past 7 days of numbers and posts a one-line summary to Slack (or `No fixes this week.` if none happened). Example test output from a fake-AI dry run:
+
+```text
+[TEST DATA] This week: 1 fix proposed, 0 decided yet (1 pending). Most common issue: image.
+```
+
+---
+
 ## Architecture
 
 ```mermaid
@@ -33,24 +88,7 @@ graph TD
 - `src/app.py` & `src/pages/1_AI_Value.py`: Streamlit review UI (Accept / Edit / Reject + diff viewer) and **AI Value** dashboard.
 - `src/weekly_report.py`: Weekly Slack summary CLI (`--dry-run` supported) run by the Kubernetes `CronJob`.
 - `charts/ai-helm-automator/`: Self-compliant Helm chart (validated by `data/schema.json`).
-- `scripts/`: `kind-up.sh`, `kind-down.sh`, `seed_sample.py`, and `evaluate.py`.
-
----
-
-## Screenshots & Sample Outputs
-
-### UI Screenshots
-*(Outdated screenshots removed. Fresh screenshots of the review diff view, AI Value dashboard, and live Slack message will be added after the user evaluation session.)*
-
-### Weekly Slack Summary (Test Output — Fake AI Dry-Run in `kind`)
-```text
-[TEST DATA] This week: 1 fix proposed, 0 decided yet (1 pending). Most common issue: image.
-```
-When decided real fixes exist in the trailing 7 days, `src/weekly_report.py` posts:
-```text
-This week: {proposed} fix/fixes proposed, {accepted} of {decided} decided were accepted ({rate}%). Most common issue: {top_error}. Lowest acceptance: {weak_error}.
-```
-With zero fixes in the week, it sends `No fixes this week.`
+- `scripts/`: `kind-up.sh`, `kind-down.sh`, `seed_sample.py`, `evaluate.py`, and `take_screenshots.py`.
 
 ---
 
@@ -126,7 +164,7 @@ Every metric uses the same definitions across `src/events.py`, `/api/metrics`, t
 
 ## Real Test Results
 
-- **Automated test suite:** `60 passed` in pytest (no Gemini key required), `ruff check` clean, `helm lint` + `helm template` clean, and chart `values.yaml` passes `data/schema.json`.
+- **Automated test suite:** `62 passed` in pytest (no Gemini key required), `ruff check` clean, `helm lint` + `helm template` clean, and chart `values.yaml` passes `data/schema.json`.
 - **Live `kind` persistence check:** Verified `POST /api/analyze` saved an event to `/app/state/events.db`, deleted the backend pod, waited for `Recreate` rollout, and confirmed `GET /api/events` still returned the saved event.
 - **Live Gemini evaluation (`n = 12` example services, `gemini-3.5-flash-lite`, 25 Dec 2026):** See [docs/findings.md](docs/findings.md) and the archived raw logs in `docs/evaluation/` for the full before/after report:
   - Compliant services skipped AI: **2 / 2** (`n = 2`)

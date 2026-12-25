@@ -37,4 +37,9 @@ def test_copilot_sample_ndjson_joins_by_team_and_computes_acceptance() -> None:
     # checkout: user 103 (50/15 + 45/14) = 95 shown, 29 accepted -> 30.5%
     assert by_team.loc["checkout", "Suggestions Shown (SAMPLE DATA)"] == 95
     assert by_team.loc["checkout", "Suggestions Accepted (SAMPLE DATA)"] == 29
+    assert by_team.loc["checkout", "Not Accepted (SAMPLE DATA)"] == 66
     assert by_team.loc["checkout", "Acceptance Rate % (SAMPLE DATA)"] == 30.5
+
+    # Stacked chart columns (Accepted + Not Accepted) must equal Suggestions Shown for every team.
+    stacked = df["Suggestions Accepted (SAMPLE DATA)"] + df["Not Accepted (SAMPLE DATA)"]
+    assert (stacked == df["Suggestions Shown (SAMPLE DATA)"]).all()

@@ -83,6 +83,24 @@ def determine_acceptance_decision(proposed_yaml: str, submitted_yaml: str) -> st
     return "edited_then_accepted"
 
 
+def select_display_yaml(
+    fixed_yaml: str,
+    decision_saved: dict[str, Any] | None,
+    accepted_yaml: str | None,
+) -> tuple[str, str]:
+    """Choose whether to display the final accepted YAML or the original AI suggestion.
+
+    Accepted YAML stays in session state only and is never written to SQLite.
+    """
+    if (
+        decision_saved
+        and decision_saved.get("decision") in ("accepted", "edited_then_accepted")
+        and accepted_yaml
+    ):
+        return "Final version", accepted_yaml
+    return "Proposed Changes (Diff)", fixed_yaml
+
+
 def request_ai_analysis(
     yaml_content: str,
     schema_content: str,
@@ -369,6 +387,7 @@ def _handle_accept_click(
         "decision": determine_acceptance_decision(proposed_yaml, yaml_to_commit),
         "pr_url": pr_result.pr_url if pr_result else None,
     }
+    st.session_state["accepted_yaml"] = yaml_to_commit
     st.session_state["pr_result"] = pr_result
     st.session_state["edit_mode"] = False
     st.session_state["reject_mode"] = False
@@ -442,6 +461,7 @@ def main() -> None:
         elif result:
             st.session_state["ai_response"] = result
             st.session_state["fixed_yaml"] = result.get("fixed_yaml")
+            st.session_state["accepted_yaml"] = None
             st.session_state["pr_result"] = None
             st.session_state["fix_shown_at"] = time.monotonic()
             st.session_state["edit_mode"] = False
@@ -463,6 +483,31 @@ def main() -> None:
 
     fix_id = ai_response.get("fix_id")
     reasoning = ai_response.get("reasoning", "")
+    decision_saved = st.session_state.get("decision_saved")
+    accepted_yaml = st.session_state.get("accepted_yaml")
+    section_title, display_yaml = select_display_yaml(fixed_yaml, decision_saved, accepted_yaml)
+
+    # Once an accepted or edited fix is locked, show the final accepted YAML (not the raw AI suggestion).
+    if decision_saved:
+        if section_title == "Final version":
+            st.subheader("Final version")
+            st.code(display_yaml, language="yaml")
+        else:
+            st.info(f"**Reasoning:** {reasoning}")
+            st.subheader("Proposed Changes (Diff)")
+            components.html(generate_html_diff(yaml_input, fixed_yaml), height=320, scrolling=True)
+
+        saved_choice = decision_saved.get("decision", "decided")
+        saved_id = str(decision_saved.get("fix_id", ""))[:8]
+        st.success(f"Decision locked: `{saved_choice}` (fix `{saved_id}`).")
+        saved_pr_url = decision_saved.get("pr_url")
+        pr_result = st.session_state.get("pr_result")
+        pr_url = saved_pr_url or (pr_result.pr_url if pr_result else None)
+        if pr_url:
+            st.link_button("View PR", pr_url)
+        elif saved_choice in ("accepted", "edited_then_accepted"):
+            st.caption("GitHub PR skipped because GITHUB_TOKEN and GITHUB_REPO are not configured.")
+        return
 
     st.info(f"**Reasoning:** {reasoning}")
     if ai_response.get("secrets_masked", 0) > 0:
@@ -482,21 +527,6 @@ def main() -> None:
     st.subheader("Proposed Changes (Diff)")
     diff_html = generate_html_diff(yaml_input, fixed_yaml)
     components.html(diff_html, height=320, scrolling=True)
-
-    # Once a decision is recorded, hide the decision buttons so a fix cannot be decided twice.
-    decision_saved = st.session_state.get("decision_saved")
-    if decision_saved:
-        saved_choice = decision_saved.get("decision", "decided")
-        saved_id = str(decision_saved.get("fix_id", ""))[:8]
-        st.success(f"Decision locked: `{saved_choice}` (fix `{saved_id}`).")
-        saved_pr_url = decision_saved.get("pr_url")
-        pr_result = st.session_state.get("pr_result")
-        pr_url = saved_pr_url or (pr_result.pr_url if pr_result else None)
-        if pr_url:
-            st.link_button("View PR", pr_url)
-        elif saved_choice in ("accepted", "edited_then_accepted"):
-            st.caption("GitHub PR skipped because GITHUB_TOKEN and GITHUB_REPO are not configured.")
-        return
 
     has_placeholder = bool(ai_response.get("has_placeholder")) or contains_placeholder(fixed_yaml)
     if has_placeholder:
